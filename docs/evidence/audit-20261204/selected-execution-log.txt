@@ -1,0 +1,10 @@
+2026-12-03T12:58:41.9349143Z 12:58:41  175 of 257 PASS intermediate_daily_performance_reconcile ....................... [PASS in 0.06s]
+2026-12-03T12:58:42.1233540Z 12:58:42  183 of 257 PASS intermediate_product_sku_catalog_reconcile ..................... [PASS in 0.03s]
+2026-12-03T12:58:42.7082600Z 12:58:42  200 of 257 PASS intermediate_creator_bridge_reconcile .......................... [PASS in 0.05s]
+2026-12-03T12:58:43.0693110Z 12:58:43  218 of 257 PASS marts_dimension_row_count_reconcile ............................ [PASS in 0.03s]
+2026-12-03T12:58:43.2888983Z 12:58:43  228 of 257 PASS intermediate_order_items_enriched_reconcile .................... [PASS in 0.05s]
+2026-12-03T12:58:43.4080821Z 12:58:43  232 of 257 PASS dq_fact_orders_item_rollup_reconcile ........................... [PASS in 0.03s]
+2026-12-03T12:58:43.4681134Z 12:58:43  235 of 257 PASS marts_fact_row_count_reconcile ................................. [PASS in 0.06s]
+2026-12-03T12:58:43.4698768Z 12:58:43  236 of 257 PASS marts_order_measure_reconcile .................................. [PASS in 0.03s]
+2026-12-03T12:58:43.9901988Z 12:58:43  Done. PASS=257 WARN=0 ERROR=0 SKIP=0 NO-OP=0 REUSED=0 TOTAL=257
+2026-12-03T12:58:47.4977814Z ============================== 37 passed in 2.36s ==============================

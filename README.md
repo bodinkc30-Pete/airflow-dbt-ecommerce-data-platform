@@ -396,3 +396,13 @@ GitHub-hosted Actions results and the CI status badge are now part of the
 portfolio-publication evidence. The publication boundary was opened only after
 repository governance, deep Git-history screening, and hosted CI acceptance passed.
 See [`docs/evidence/portfolio_part19_20260911.md`](docs/evidence/portfolio_part19_20260911.md).
+
+## Evidence audit — 4 December 2026
+
+Hosted dbt build reports 257 successful outcomes with no WARN/ERROR/SKIP; PostgreSQL integration reports 37 passed. The same workflow includes a successful hardened Docker runtime job, not a current local scheduler.
+
+[Evidence register, execution scope and remaining gaps](docs/evidence/audit-20261204/EVIDENCE.md) | [Original CI run](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/runs/47110623872) | [Selected execution log](docs/evidence/audit-20261204/selected-execution-log.txt)
+
+![Actual GitHub Actions screenshot](docs/evidence/audit-20261204/ci-direct.png)
+
+The linked register distinguishes native UI screenshots, log-view captures, simulations and unverified production controls.
