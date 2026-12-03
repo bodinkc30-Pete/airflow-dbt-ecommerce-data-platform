@@ -163,9 +163,7 @@ def _extract_product_master_two_level(
 
     data = raw.iloc[4:].copy()
     data.columns = canonical_columns
-    data.reset_index(drop=True, inplace=True)
-
-    return data
+    return data.reset_index(drop=True)
 
 
 def _trim_influencer_roster_trailing_blank_rows(

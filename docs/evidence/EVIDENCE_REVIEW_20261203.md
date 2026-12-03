@@ -26,3 +26,10 @@ Use public synthetic demo. Explain Airflow DAG dependencies, idempotent ingestio
 
 ## Open gates
 Fresh local runtime, direct Airflow/SQL-client captures, third existing language-composition PNG review, independent candidate execution, and any live cloud deployment remain pending. This review is not proof of employer production experience.
+
+## Fresh hosted CI follow-up — 2026-12-03
+
+[Run 47082603496](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/runs/47082603496), commit `77b14295e8872e06a7ff648bad4c43db3983ad3a`: 3/3 jobs successful. Quality Gate log: 370 passed, 1 warning in 1.60s. PostgreSQL integration: 37 passed in 2.26s. All eight freshness checks passed; dbt build 257 successful outcomes, zero warnings/errors. The Docker job passed its smoke DAG and cleanup steps. No AWS deployment.
+
+### Maintenance correction
+The warning was Pandas4Warning for DataFrame.reset_index(inplace=True) in the two-level product-master extraction adapter (existing synthetic test). Replace the deprecated in-place call with its returned DataFrame and add an index assertion to the existing regression. This preserves the existing schema, record values and zero-based index. New commit requires its own hosted CI result; the preceding run is not evidence that the patch passed.

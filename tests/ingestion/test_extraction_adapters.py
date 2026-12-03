@@ -244,6 +244,7 @@ def test_extract_product_master_uses_two_level_headers(
     assert result.columns[1] == "Product::Product name"
     assert result.columns[2] == "ทั้งหมด::GMV"
     assert result.dataframe.iloc[0, 0] == "1730000000000000001"
+    assert result.dataframe.index.tolist() == [0]
 
 
 def test_extract_source_file_rejects_missing_file(
