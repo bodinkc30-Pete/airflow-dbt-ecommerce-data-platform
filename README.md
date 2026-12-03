@@ -1,5 +1,10 @@
 # Airflow + dbt E-commerce Data Platform
 
+## Evidence follow-up - 3 December 2026
+
+3 Dec local unit/static suite 370 passed; hosted CI 47084207217: 370 unit tests, 37 PostgreSQL tests, 257 dbt build outcomes, 8 freshness checks and Docker smoke passed. Local Docker engine unavailable. [Evidence and limitations](docs/evidence/FOLLOWUP_ACCEPTANCE_20261203.md).
+
+
 [![CI](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/workflows/ci.yml)
 
 Production-oriented e-commerce data engineering platform built with PostgreSQL,
