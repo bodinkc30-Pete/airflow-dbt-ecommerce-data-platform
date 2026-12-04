@@ -1,0 +1,35 @@
+﻿digraph ecommerce_ingestion {
+	graph [label=ecommerce_ingestion labelloc=t rankdir=LR]
+	create_airflow_ingestion_run [color="#000000" fillcolor="#ffefeb" label=create_airflow_ingestion_run shape=rectangle style="filled,rounded"]
+	dbt_compile [color="#000000" fillcolor="#ffefeb" label=dbt_compile shape=rectangle style="filled,rounded"]
+	dbt_run_transformations [color="#000000" fillcolor="#ffefeb" label=dbt_run_transformations shape=rectangle style="filled,rounded"]
+	dbt_source_freshness [color="#000000" fillcolor="#ffefeb" label=dbt_source_freshness shape=rectangle style="filled,rounded"]
+	dbt_test_blocking [color="#000000" fillcolor="#ffefeb" label=dbt_test_blocking shape=rectangle style="filled,rounded"]
+	dbt_test_warning [color="#000000" fillcolor="#ffefeb" label=dbt_test_warning shape=rectangle style="filled,rounded"]
+	discover_demo_source_files [color="#000000" fillcolor="#ffefeb" label=discover_demo_source_files shape=rectangle style="filled,rounded"]
+	extract_and_validate_registered_files [color="#000000" fillcolor="#ffefeb" label=extract_and_validate_registered_files shape=rectangle style="filled,rounded"]
+	finalize_airflow_ingestion_run [color="#000000" fillcolor="#ffefeb" label=finalize_airflow_ingestion_run shape=rectangle style="filled,rounded"]
+	monitor_pipeline_run [color="#000000" fillcolor="#ffefeb" label=monitor_pipeline_run shape=rectangle style="filled,rounded"]
+	register_discovered_files [color="#000000" fillcolor="#ffefeb" label=register_discovered_files shape=rectangle style="filled,rounded"]
+	resolve_dbt_runtime_context [color="#000000" fillcolor="#ffefeb" label=resolve_dbt_runtime_context shape=rectangle style="filled,rounded"]
+	validate_ingestion_runtime [color="#000000" fillcolor="#ffefeb" label=validate_ingestion_runtime shape=rectangle style="filled,rounded"]
+	create_airflow_ingestion_run -> extract_and_validate_registered_files
+	create_airflow_ingestion_run -> finalize_airflow_ingestion_run
+	create_airflow_ingestion_run -> register_discovered_files
+	create_airflow_ingestion_run -> validate_ingestion_runtime
+	dbt_compile -> dbt_source_freshness
+	dbt_run_transformations -> dbt_test_blocking
+	dbt_source_freshness -> dbt_run_transformations
+	dbt_test_blocking -> dbt_test_warning
+	dbt_test_warning -> monitor_pipeline_run
+	discover_demo_source_files -> register_discovered_files
+	extract_and_validate_registered_files -> finalize_airflow_ingestion_run
+	finalize_airflow_ingestion_run -> resolve_dbt_runtime_context
+	register_discovered_files -> extract_and_validate_registered_files
+	resolve_dbt_runtime_context -> dbt_compile
+	resolve_dbt_runtime_context -> dbt_run_transformations
+	resolve_dbt_runtime_context -> dbt_source_freshness
+	resolve_dbt_runtime_context -> dbt_test_blocking
+	resolve_dbt_runtime_context -> dbt_test_warning
+	validate_ingestion_runtime -> discover_demo_source_files
+}

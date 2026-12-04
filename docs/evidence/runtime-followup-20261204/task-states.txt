@@ -1,0 +1,13 @@
+﻿create_airflow_ingestion_run|success|1
+dbt_compile|success|1
+dbt_run_transformations|upstream_failed|0
+dbt_source_freshness|failed|1
+dbt_test_blocking|upstream_failed|0
+dbt_test_warning|upstream_failed|0
+discover_demo_source_files|success|1
+extract_and_validate_registered_files|success|1
+finalize_airflow_ingestion_run|success|1
+monitor_pipeline_run|failed|1
+register_discovered_files|success|1
+resolve_dbt_runtime_context|success|1
+validate_ingestion_runtime|success|1

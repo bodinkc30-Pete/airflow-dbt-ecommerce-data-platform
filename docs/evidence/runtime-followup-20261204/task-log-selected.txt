@@ -1,0 +1,16 @@
+2 of 8 WARN freshness of raw.influencer_roster
+1 of 8 WARN freshness of raw.campaign_daily
+3 of 8 WARN freshness of raw.live_daily
+4 of 8 WARN freshness of raw.orders
+5 of 8 WARN freshness of raw.product_card_daily
+6 of 8 WARN freshness of raw.products
+7 of 8 WARN freshness of raw.shop_daily
+8 of 8 WARN freshness of raw.skus
+
+dbt_source_freshness
+DbtCommandError: dbt command failed: operation='source freshness', exit_code=-11
+monitor_pipeline_run
+RuntimeError: Pipeline monitoring observed upstream failure: dbt_source_freshness=failed,
+  dbt_run_transformations=upstream_failed,
+  dbt_test_blocking=upstream_failed,
+  dbt_test_warning=upstream_failed

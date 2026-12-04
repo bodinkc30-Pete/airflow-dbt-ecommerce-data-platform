@@ -1,0 +1,95 @@
+{
+  "run_id": "scheduled__2026-12-03T19:00:00+00:00",
+  "airflow_version": "3.3.0",
+  "mode": "existing demo runtime",
+  "dag_state": "failed",
+  "task_counts": {
+    "success": 8,
+    "upstream_failed": 3,
+    "failed": 2
+  },
+  "tasks": [
+    {
+      "task": "create_airflow_ingestion_run",
+      "state": "success",
+      "try_number": "1"
+    },
+    {
+      "task": "dbt_compile",
+      "state": "success",
+      "try_number": "1"
+    },
+    {
+      "task": "dbt_run_transformations",
+      "state": "upstream_failed",
+      "try_number": "0"
+    },
+    {
+      "task": "dbt_source_freshness",
+      "state": "failed",
+      "try_number": "1"
+    },
+    {
+      "task": "dbt_test_blocking",
+      "state": "upstream_failed",
+      "try_number": "0"
+    },
+    {
+      "task": "dbt_test_warning",
+      "state": "upstream_failed",
+      "try_number": "0"
+    },
+    {
+      "task": "discover_demo_source_files",
+      "state": "success",
+      "try_number": "1"
+    },
+    {
+      "task": "extract_and_validate_registered_files",
+      "state": "success",
+      "try_number": "1"
+    },
+    {
+      "task": "finalize_airflow_ingestion_run",
+      "state": "success",
+      "try_number": "1"
+    },
+    {
+      "task": "monitor_pipeline_run",
+      "state": "failed",
+      "try_number": "1"
+    },
+    {
+      "task": "register_discovered_files",
+      "state": "success",
+      "try_number": "1"
+    },
+    {
+      "task": "resolve_dbt_runtime_context",
+      "state": "success",
+      "try_number": "1"
+    },
+    {
+      "task": "validate_ingestion_runtime",
+      "state": "success",
+      "try_number": "1"
+    }
+  ],
+  "freshness_warn_count": 8,
+  "exceptions": [
+    {
+      "task": "dbt_source_freshness",
+      "timestamp": "2026-12-03T19:31:09.677035Z",
+      "type": "DbtCommandError",
+      "message": "dbt command failed: operation='source freshness', exit_code=-11"
+    },
+    {
+      "task": "monitor_pipeline_run",
+      "timestamp": "2026-12-03T19:31:14.762183Z",
+      "type": "RuntimeError",
+      "message": "Pipeline monitoring observed upstream failure: dbt_source_freshness=failed, dbt_run_transformations=upstream_failed, dbt_test_blocking=upstream_failed, dbt_test_warning=upstream_failed"
+    }
+  ],
+  "cause_status": "dbt process exited -11; deeper cause unconfirmed; not proven OOM",
+  "recovery_verified": false
+}
