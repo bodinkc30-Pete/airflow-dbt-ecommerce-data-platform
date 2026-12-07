@@ -1,0 +1,94 @@
+{
+  "run_id": 47827066541,
+  "tested_commit": "5d2588fb90b5fbb6fbf6ccc9ec4db80efaca250d",
+  "scope": "Quality and data integration artifacts; Docker acceptance separate",
+  "unit": {
+    "tests": 371,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "integration": {
+    "tests": 37,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "dbt_build": {
+    "pass": 224,
+    "success": 33
+  },
+  "freshness": {
+    "pass": 8
+  },
+  "backup_restore": [
+    {
+      "run_id": "p08-backup-e07c502b3cc3",
+      "utc": "2026-12-07T13:08:17.804547+00:00",
+      "event": "START",
+      "mode": "ISOLATED_LOCAL_SYNTHETIC",
+      "postgres": "18.7 (Ubuntu 18.7-1.pgdg26.04+5)"
+    },
+    {
+      "run_id": "p08-backup-e07c502b3cc3",
+      "utc": "2026-12-07T13:08:18.112669+00:00",
+      "event": "ACCESS_VERIFIED",
+      "database": "ecommerce",
+      "mart_read": "ALLOWED",
+      "denied": [
+        "DENIED_42501",
+        "DENIED_42501",
+        "DENIED_42501"
+      ]
+    },
+    {
+      "run_id": "p08-backup-e07c502b3cc3",
+      "utc": "2026-12-07T13:08:18.211464+00:00",
+      "event": "BACKUP",
+      "archive_bytes": 111890,
+      "archive_sha256": "e4027855433963b02e4da7e3b47818786c491d6b67b1de55d56cb22b2751a00f",
+      "source_rows": 3,
+      "source_total": "350.00",
+      "table_count": 17
+    },
+    {
+      "run_id": "p08-backup-e07c502b3cc3",
+      "utc": "2026-12-07T13:08:18.442686+00:00",
+      "event": "ACCESS_VERIFIED",
+      "database": "ecommerce_recovered",
+      "mart_read": "ALLOWED",
+      "denied": [
+        "DENIED_42501",
+        "DENIED_42501",
+        "DENIED_42501"
+      ]
+    },
+    {
+      "run_id": "p08-backup-e07c502b3cc3",
+      "utc": "2026-12-07T13:08:18.442740+00:00",
+      "event": "RESTORE_VERIFIED",
+      "rows": 3,
+      "total": "350.00",
+      "content_sha256": "4b349f95cb3a10bd7729ee267d49f807e59e588d04f4dea7c8db1880d964be4b",
+      "source_hash_matches": true,
+      "table_count": 17,
+      "source_unchanged": true,
+      "role_scope": "same-cluster roles; database ACL reapplied",
+      "status": "PASS"
+    },
+    {
+      "run_id": "p08-backup-e07c502b3cc3",
+      "utc": "2026-12-07T13:08:18.576901+00:00",
+      "event": "CLEANUP",
+      "isolated_cluster_removed": true,
+      "cloud_calls": 0
+    }
+  ],
+  "artifact_sha256": {
+    "pytest-unit.xml": "459d0c4e344c173fd02659049ff5b57584dc5f755146b77ee412008e84df049e",
+    "pytest-integration.xml": "2c29c39c176f8cd75f8686eb8dda1c8c90b0a38d93b6a46ff68853f2db4546de",
+    "run_results.json": "876070eee5884e068709ebc5aee346b648a3f827de672f19a992f90d6116270d",
+    "sources.json": "1cc2815f05a57aafd3cadf408b3ae80720e55005a00cd750ea75222f07a7e50e",
+    "backup-restore.txt": "c1b495d01497374d6814dd177abeca37a27f2260c422d919438608d3e80b4910"
+  }
+}
