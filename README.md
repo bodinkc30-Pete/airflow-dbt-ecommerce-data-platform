@@ -2,7 +2,7 @@
 
 ## Offline engineering upgrade - 7 December 2026
 
-Python 3.12 locked host runtime; 371 unit/static tests, Ruff and public repository governance passed. Actual isolated PostgreSQL 18.6 backup/restore drill with three synthetic sales, 17 tables and before/after role-denial checks. [Engineering evidence](docs/evidence/engineering-upgrade-20261207/EVIDENCE.md) | [Backup/restore runbook](docs/runbooks/backup_restore_drill.md). Same-cluster restore; no production disaster-recovery claim. Hosted CI and fresh Docker runtime acceptance pending.
+Python 3.12 locked host runtime; 371 unit/static tests, Ruff and public repository governance passed. Actual isolated PostgreSQL 18.6 backup/restore drill with three synthetic sales, 17 tables and before/after role-denial checks. [Engineering evidence](docs/evidence/engineering-upgrade-20261207/EVIDENCE.md) | [Backup/restore runbook](docs/runbooks/backup_restore_drill.md). Same-cluster restore; no production disaster-recovery claim. Hosted CI passed all three jobs, including Docker runtime and 13/13 Airflow tasks ([run 47827066541](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/runs/47827066541)). No fresh local Airflow UI capture.
 
 ## Evidence follow-up - 3 December 2026
 

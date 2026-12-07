@@ -1,0 +1,7 @@
+Run 47827066541; selected actual job log lines.
+Hardened Docker Runtime	Validate deployment runtime	2026-12-07T13:11:46.8218900Z Deployment validation passed.
+Hardened Docker Runtime	Run Airflow smoke DAG	2026-12-07T13:14:34.7633986Z dag_run=ci_smoke_20261207T131146Z
+Hardened Docker Runtime	Run Airflow smoke DAG	2026-12-07T13:14:34.7634560Z state=success
+Hardened Docker Runtime	Run Airflow smoke DAG	2026-12-07T13:14:34.7634923Z task_instance={'success': 13}
+Docker log SHA256: 9c3150a27ddd9bf983c58621e3bd315aac14ffebd555d6c9eeaf050fc9dda97c
+All three jobs and teardown passed.
