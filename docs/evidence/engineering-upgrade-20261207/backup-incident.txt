@@ -1,0 +1,1 @@
+First drill p08-backup-fc5d9076b1fb: PostgreSQL started and was ready; captured control subprocess hung and raised subprocess.TimeoutExpired (120-second timeout). The isolated cluster was explicitly stopped and removed. No source database touched. Changed pg_ctl control output from PIPE to a file, then reran successfully. Full private traceback retained outside the repository.

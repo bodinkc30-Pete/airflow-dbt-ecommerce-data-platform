@@ -2,8 +2,24 @@
 name = "airflow-dbt-ecommerce-data-platform"
 version = "0.1.0"
 description = "Production-style Airflow and dbt e-commerce data engineering platform."
-requires-python = ">=3.12"
-dependencies = []
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pandas==3.1.2",
+    "openpyxl==3.1.5",
+    "pyarrow==26.0.1",
+    "python-dotenv==1.2.4",
+    "sqlalchemy==2.1.10",
+    "psycopg2-binary==2.9.13",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.6",
+    "dbt-core==1.12.0",
+    "dbt-postgres==1.11.0",
+    "numpy==2.5.5",
+]
+
+[tool.uv]
+package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

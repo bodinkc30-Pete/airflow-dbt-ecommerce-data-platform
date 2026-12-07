@@ -160,3 +160,17 @@ def test_ci_postgres_service_preloads_statement_observability() -> None:
         "SHOW shared_preload_libraries",
     ):
         assert token in text
+
+
+def test_locked_runtime_and_backup_drill_contract() -> None:
+    text = _read(CI_WORKFLOW)
+    assert (ROOT / "uv.lock").is_file()
+    assert text.count("uv sync --locked") == 3
+    assert text.count(">> " + chr(34) + "$GITHUB_ENV" + chr(34)) == 3
+    assert "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/p08-locked-env" in text
+    assert "upgrade/p08-engineering-standard" in text
+    assert text.index("Isolated PostgreSQL backup and restore drill") < text.index(
+        "Bootstrap clean database"
+    )
+    assert "set -euo pipefail" in text
+    assert "reports/backup-restore.txt" in text

@@ -1,5 +1,9 @@
 # Airflow + dbt E-commerce Data Platform
 
+## Offline engineering upgrade - 7 December 2026
+
+Python 3.12 locked host runtime; 371 unit/static tests, Ruff and public repository governance passed. Actual isolated PostgreSQL 18.6 backup/restore drill with three synthetic sales, 17 tables and before/after role-denial checks. [Engineering evidence](docs/evidence/engineering-upgrade-20261207/EVIDENCE.md) | [Backup/restore runbook](docs/runbooks/backup_restore_drill.md). Same-cluster restore; no production disaster-recovery claim. Hosted CI and fresh Docker runtime acceptance pending.
+
 ## Evidence follow-up - 3 December 2026
 
 3 Dec local unit/static suite 370 passed; hosted CI 47084207217: 370 unit tests, 37 PostgreSQL tests, 257 dbt build outcomes, 8 freshness checks and Docker smoke passed. Local Docker engine unavailable. [Evidence and limitations](docs/evidence/FOLLOWUP_ACCEPTANCE_20261203.md).

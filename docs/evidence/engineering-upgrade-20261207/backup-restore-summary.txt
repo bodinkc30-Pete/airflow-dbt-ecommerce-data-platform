@@ -1,0 +1,30 @@
+Selected observed fields from actual synthetic drill; raw JSONL retained in local lab outside publication tree.
+START | p08-backup-e5bd72ce1973 | 2026-12-07T11:40:31.370775+00:00
+  mode: ISOLATED_LOCAL_SYNTHETIC
+  postgres: 18.6
+ACCESS_VERIFIED | p08-backup-e5bd72ce1973 | 2026-12-07T11:40:34.898025+00:00
+  database: ecommerce
+  mart_read: ALLOWED
+  denied: ['DENIED_42501', 'DENIED_42501', 'DENIED_42501']
+BACKUP | p08-backup-e5bd72ce1973 | 2026-12-07T11:40:35.585940+00:00
+  archive_bytes: 111835
+  archive_sha256: 66975465ab6fe1535cad6b5da1a7d0db857b3471839eea04e16bdd600bb99c8a
+  source_rows: 3
+  source_total: 350.00
+  table_count: 17
+ACCESS_VERIFIED | p08-backup-e5bd72ce1973 | 2026-12-07T11:40:38.024771+00:00
+  database: ecommerce_recovered
+  mart_read: ALLOWED
+  denied: ['DENIED_42501', 'DENIED_42501', 'DENIED_42501']
+RESTORE_VERIFIED | p08-backup-e5bd72ce1973 | 2026-12-07T11:40:38.024771+00:00
+  rows: 3
+  total: 350.00
+  content_sha256: 4b349f95cb3a10bd7729ee267d49f807e59e588d04f4dea7c8db1880d964be4b
+  source_hash_matches: True
+  table_count: 17
+  source_unchanged: True
+  role_scope: same-cluster roles; database ACL reapplied
+  status: PASS
+CLEANUP | p08-backup-e5bd72ce1973 | 2026-12-07T11:40:42.213286+00:00
+  isolated_cluster_removed: True
+  cloud_calls: 0
