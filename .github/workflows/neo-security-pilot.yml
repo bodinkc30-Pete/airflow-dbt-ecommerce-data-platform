@@ -1,0 +1,42 @@
+name: NEO Container security pilot
+
+on:
+  push:
+    branches: [upgrade/neo-cicd-hosted]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build disposable image (no push)
+        run: docker build --pull -t neo-airflow-security:${{ github.sha }} .
+      - name: Trivy image vulnerability scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'neo-airflow-security:${{ github.sha }}'
+          scanners: 'vuln'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+          ignore-unfixed: 'false'
+          format: 'table'
+          output: '${{ runner.temp }}/trivy-report.txt'
+          cache: 'false'
+          timeout: '10m'
+      - name: Upload scan report even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-security-report
+          path: ${{ runner.temp }}/trivy-report.txt
+          if-no-files-found: warn
+          retention-days: 7
