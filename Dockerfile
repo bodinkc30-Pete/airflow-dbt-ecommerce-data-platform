@@ -10,6 +10,11 @@ RUN pip install --no-cache-dir \
     -r /tmp/requirements-airflow-cloud.txt
 
 USER root
+# Target only packages with available fixes in the hosted Debian baseline.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libbrotli1 libperl5.36 perl perl-base perl-modules-5.36 \
+    && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth

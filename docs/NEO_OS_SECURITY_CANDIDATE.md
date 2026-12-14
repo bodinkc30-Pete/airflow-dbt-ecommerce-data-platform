@@ -1,0 +1,3 @@
+# Targeted Debian patch candidate (not released)
+
+Baseline run 49291329992 reported HIGH 397 and CRITICAL 30 entries across scan targets. This branch targets selected Debian packages with fixed versions in the report: libbrotli1 and Perl 5.36 package group. Existing Airflow base and Python requirements remain unchanged. apt upgrades the installed named packages and required dependencies using the image's configured Debian repositories; hosted build and rescan must verify actual versions and findings. No blanket ignore, no release or registry push. Runtime imports are a smoke check, not full PostgreSQL/dbt/DAG integration. Remaining OS/Python findings need compatibility review, including cases without vendor fixes. Counts are report entries, not distinct CVEs.
