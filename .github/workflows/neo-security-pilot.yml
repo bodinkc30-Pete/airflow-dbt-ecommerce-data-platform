@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-cicd-os-patch]
+    branches: [upgrade/neo-cicd-python-patch]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,10 @@ jobs:
       - name: Check patched image runtime imports
         run: |
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "import airflow, dbt, openpyxl, boto3; print('Runtime imports passed')"
+      - name: Check installed dependency consistency and candidate versions
+        run: |
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -m pip check
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.0','GitPython':'3.1.59','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
       - name: Trivy image vulnerability scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

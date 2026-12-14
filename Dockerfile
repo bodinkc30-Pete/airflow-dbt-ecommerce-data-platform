@@ -2,12 +2,14 @@ FROM apache/airflow:3.3.0-python3.12
 
 COPY requirements-dbt.txt /tmp/requirements-dbt.txt
 COPY requirements-airflow-cloud.txt /tmp/requirements-airflow-cloud.txt
+COPY requirements-security-candidate.txt /tmp/requirements-security-candidate.txt
 
 RUN pip install --no-cache-dir \
     "apache-airflow==${AIRFLOW_VERSION}" \
     "openpyxl==3.1.5" \
     -r /tmp/requirements-dbt.txt \
-    -r /tmp/requirements-airflow-cloud.txt
+    -r /tmp/requirements-airflow-cloud.txt \
+    -r /tmp/requirements-security-candidate.txt
 
 USER root
 # Target only packages with available fixes in the hosted Debian baseline.

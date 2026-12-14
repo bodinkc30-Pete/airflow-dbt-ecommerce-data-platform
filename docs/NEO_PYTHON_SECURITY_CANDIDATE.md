@@ -1,0 +1,3 @@
+# Targeted Python dependency candidate (not released)
+
+Source: Trivy report from hosted run 49293362869 (381 HIGH / 17 CRITICAL entries overall, 122 Python findings including 12 CRITICAL). Candidate exact versions for Authlib, GitPython, PyJWT, anyio and certifi are taken from the report's fixed-version column, not assumed compatible. Resolve together with original Airflow, dbt and cloud requirements. Hosted build, imports, pip check, exact installed version check and re-scan must establish results. LiteLLM, Snowflake connector, uv and unfixed Debian items remain deferred pending compatibility and vendor fixes. No suppressions, registry push, release or deployment. Full integration and exact image promotion checks remain separate acceptance gates.
