@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-cicd-python-patch]
+    branches: [upgrade/neo-reusable-qa-security]
   workflow_dispatch:
 
 permissions:
@@ -47,3 +47,14 @@ jobs:
           path: ${{ runner.temp }}/trivy-report.txt
           if-no-files-found: warn
           retention-days: 7
+
+  neo-qa:
+    needs: ["security-scan"]
+    if: always()
+    permissions:
+      contents: read
+    uses: bodinkc30-Pete/data-engineering-portfolio/.github/workflows/neo-qa-reusable.yml@b2e22066be52edfd3610a0cce9703a9dfca82e26
+    with:
+      gate_sha: b2e22066be52edfd3610a0cce9703a9dfca82e26
+      required_jobs: '["security-scan"]'
+      observed_jobs: ${{ format('{{"security-scan":"{0}"}}', needs['security-scan'].result) }}
