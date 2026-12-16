@@ -1,0 +1,3 @@
+# P08 SBOM audit user-context correction (diagnostic only)
+
+Run 49841949597 rebuilt the image but root Python raised PackageNotFoundError for setuptools during inventory output, aborting the audit. Capture interpreter UID, HOME, sys.path and setuptools distributions separately under default runtime and root users; record a missing root distribution as null, not as proof of missing files. Keep the existing read-only filesystem and bounded archive audit and compare immutable upstream layer membership. Preserve findings, upstream SBOM, Dockerfile, dependencies, original CI and release workflow. No release authorization, production deployment, or main/PR #1 change. The third-party advisory coverage gap remains open.

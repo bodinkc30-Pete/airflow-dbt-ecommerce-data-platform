@@ -2,7 +2,7 @@ name: NEO SBOM provenance investigation
 
 on:
   push:
-    branches: [upgrade/neo-p08-sbom-provenance]
+    branches: [upgrade/neo-p08-sbom-user-context]
 
 permissions:
   contents: read
@@ -29,6 +29,11 @@ jobs:
           for scope in upstream candidate; do
             if [ "$scope" = upstream ]; then image="$base"; else image="$candidate"; fi
             docker image inspect "$image" --format '{{json .RootFS.Layers}}' > "$RUNNER_TEMP/$scope-layers.json"
+            for user in default root; do
+              args=()
+              if [ "$user" = root ]; then args=(--user 0); fi
+              docker run --rm --network none --read-only "${args[@]}" --entrypoint python "$image" -c 'import importlib.metadata as m, json, os, sys; print(json.dumps({"uid":os.getuid(),"home":os.environ.get("HOME"),"executable":sys.executable,"path":sys.path,"setuptools":[{"version":d.version,"location":str(d.locate_file(""))} for d in m.distributions() if (d.metadata.get("Name") or "").lower()=="setuptools"]}, indent=2))' > "$RUNNER_TEMP/$scope-$user-python.json"
+            done
             docker run --rm --network none --user 0 --read-only --entrypoint python -i "$image" - <<'PY' > "$RUNNER_TEMP/$scope-files.json"
           import os, pathlib, json, zipfile, hashlib, importlib.metadata as md
           metadata = []
@@ -62,7 +67,11 @@ jobs:
                               sboms.append({'path': str(p), 'sha256': hashlib.sha256(data).hexdigest(), 'contains_70_3_0': b'70.3.0' in data, 'contains_84_2_1': b'84.2.1' in data})
                   except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
                       errors.append({'path': str(p), 'error': str(e)})
-          print(json.dumps({'active_setuptools': md.version('setuptools'), 'metadata': metadata, 'archives': archives, 'sbom_candidates': sboms, 'errors': errors, 'scope_limits': 'No symlink traversal, pseudo-filesystems excluded, bounded archive/metadata sizes. Presence of a version string is not proof of an SBOM component.'}, indent=2))
+          try:
+              active = md.version('setuptools')
+          except md.PackageNotFoundError:
+              active = None
+          print(json.dumps({'root_context_setuptools': active, 'metadata': metadata, 'archives': archives, 'sbom_candidates': sboms, 'errors': errors, 'scope_limits': 'No symlink traversal, pseudo-filesystems excluded, bounded archive/metadata sizes. Presence of a version string is not proof of an SBOM component.'}, indent=2))
           PY
           done
       - name: Compare SBOM layer provenance
@@ -88,5 +97,9 @@ jobs:
             ${{ runner.temp }}/upstream-files.json
             ${{ runner.temp }}/candidate-files.json
             ${{ runner.temp }}/layer-provenance.json
+            ${{ runner.temp }}/upstream-default-python.json
+            ${{ runner.temp }}/upstream-root-python.json
+            ${{ runner.temp }}/candidate-default-python.json
+            ${{ runner.temp }}/candidate-root-python.json
           if-no-files-found: warn
           retention-days: 7
