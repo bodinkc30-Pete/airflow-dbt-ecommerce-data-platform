@@ -1,4 +1,6 @@
-FROM apache/airflow:slim-3.3.1-python3.12@sha256:d060a79d6763fa7b47a6ad5e4dc563d402285635c51a6cf2507eb7bfc42d4a49
+FROM apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
+
+RUN set -eu; . /etc/os-release; test "$ID" = debian; test "$VERSION_ID" = 13; python --version
 
 COPY requirements-dbt.txt /tmp/requirements-dbt.txt
 COPY requirements-airflow-cloud.txt /tmp/requirements-airflow-cloud.txt
@@ -13,19 +15,24 @@ RUN pip install --no-cache-dir \
     -r /tmp/requirements-security-candidate.txt \
     -r /tmp/requirements-slim-runtime.txt
 
-# Upgrade the separate uv environment bundled with prek; preserve the tool itself.
+# Preserve and patch bundled prek environment if it exists in the new upstream image.
 RUN set -eu; \
     tool_env="$HOME/.local/share/uv/tools/prek"; \
-    test -x "$tool_env/bin/python"; \
-    uv pip install --no-cache --python "$tool_env/bin/python" "uv==0.13.4"; \
-    uv pip check --python "$tool_env/bin/python"; \
-    "$tool_env/bin/python" -c "from importlib.metadata import version; assert version('uv') == '0.13.4'"; \
-    "$tool_env/bin/uv" --version; \
-    "$tool_env/bin/uvx" --version; \
-    "$tool_env/bin/prek" --version
+    if [ -e "$tool_env" ]; then \
+        test -x "$tool_env/bin/python"; \
+        uv pip install --no-cache --python "$tool_env/bin/python" "uv==0.13.4"; \
+        uv pip check --python "$tool_env/bin/python"; \
+        "$tool_env/bin/python" -c "from importlib.metadata import version; assert version('uv') == '0.13.4'"; \
+        "$tool_env/bin/uv" --version; \
+        "$tool_env/bin/uvx" --version; \
+        "$tool_env/bin/prek" --version; \
+    else \
+        if command -v prek >/dev/null 2>&1; then exit 1; fi; \
+        echo "Bundled prek tool environment absent in upstream base"; \
+    fi
 
 USER root
-# Target only packages with available fixes in the hosted Debian baseline.
+# Upgrade retained installed-only package targets from the new base's own Debian repositories.
 RUN set -eu; \
     apt-get update; \
     packages=""; \
@@ -36,15 +43,16 @@ RUN set -eu; \
     done; \
     if [ -n "$packages" ]; then apt-get install -y --no-install-recommends --only-upgrade $packages; fi; \
     rm -rf /var/lib/apt/lists/*
-# Candidate runtime has no DAG-level Docker CLI use; remove only the CLI package.
-# Fail closed if apt proposes any other package removal or installation.
+# Preserve CLI-free runtime; if upstream includes docker-ce-cli, remove only that package.
 RUN set -eu; \
-    test "$(dpkg-query -S /usr/bin/docker)" = 'docker-ce-cli: /usr/bin/docker'; \
-    plan="$(LC_ALL=C apt-get -s remove docker-ce-cli)"; \
-    printf '%s\n' "$plan"; \
-    test "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')" = docker-ce-cli; \
-    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Inst" || $1 == "Conf" {print $2}')"; \
-    apt-get remove -y docker-ce-cli; \
+    if [ -e /usr/bin/docker ]; then \
+        test "$(dpkg-query -S /usr/bin/docker)" = 'docker-ce-cli: /usr/bin/docker'; \
+        plan="$(LC_ALL=C apt-get -s remove docker-ce-cli)"; \
+        printf '%s\n' "$plan"; \
+        test "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')" = docker-ce-cli; \
+        test -z "$(printf '%s\n' "$plan" | awk '$1 == "Inst" || $1 == "Conf" {print $2}')"; \
+        apt-get remove -y docker-ce-cli; \
+    fi; \
     test ! -e /usr/bin/docker; \
     if command -v docker >/dev/null 2>&1; then exit 1; fi
 

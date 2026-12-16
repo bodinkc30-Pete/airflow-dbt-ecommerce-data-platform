@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-docker-cli-hardening]
+    branches: [upgrade/neo-p08-debian13-migration]
   workflow_dispatch:
 
 permissions:
@@ -28,11 +28,14 @@ jobs:
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.95.0','snowflake-connector-python':'4.7.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
       - name: Verify explicit slim runtime imports and executables
         run: |
-          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "import pandas, pyarrow, dotenv, psycopg2, airflow.providers.postgres, airflow.providers.standard; from importlib.metadata import version; assert version('apache-airflow')=='3.3.1'"
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "import pandas, pyarrow, dotenv, psycopg2, airflow.providers.postgres, airflow.providers.standard; from importlib.metadata import version; assert version('apache-airflow')=='3.4.1'"
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'command -v airflow; command -v dbt; command -v curl; airflow version; dbt --version'
+      - name: Verify Debian 13 and Python 3.12 runtime
+        run: |
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec '. /etc/os-release; test "$ID" = debian; test "$VERSION_ID" = 13; cat /etc/os-release; python -c "import sys; assert sys.version_info[:2] == (3, 12)"' | tee "$RUNNER_TEMP/neo-base-os.txt"
       - name: Verify nested uv and prek environment
         run: |
-          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'tool_env="$HOME/.local/share/uv/tools/prek"; uv pip check --python "$tool_env/bin/python"; "$tool_env/bin/python" -c "from importlib.metadata import version; assert version(\"uv\") == \"0.13.4\""; "$tool_env/bin/uv" --version; "$tool_env/bin/uvx" --version; "$tool_env/bin/prek" --version' | tee "$RUNNER_TEMP/neo-nested-uv.txt"
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'tool_env="$HOME/.local/share/uv/tools/prek"; if [ -e "$tool_env" ]; then uv pip check --python "$tool_env/bin/python"; "$tool_env/bin/python" -c "from importlib.metadata import version; assert version(\"uv\") == \"0.13.4\""; "$tool_env/bin/uv" --version; "$tool_env/bin/uvx" --version; "$tool_env/bin/prek" --version; else if command -v prek >/dev/null 2>&1; then exit 1; fi; echo "Bundled prek environment absent"; fi' | tee "$RUNNER_TEMP/neo-nested-uv.txt"
       - name: Verify container-only Docker CLI removal and host CLI
         run: |
           docker --version
@@ -68,6 +71,7 @@ jobs:
             ${{ runner.temp }}/neo-python-inventory.json
             ${{ runner.temp }}/neo-nested-uv.txt
             ${{ runner.temp }}/neo-docker-cli.txt
+            ${{ runner.temp }}/neo-base-os.txt
           if-no-files-found: warn
           retention-days: 7
 

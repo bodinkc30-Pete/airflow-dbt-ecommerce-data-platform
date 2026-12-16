@@ -46,7 +46,7 @@ services:
 
   airflow-init:
     build: .
-    image: ecommerce-airflow:3.3.1-python3.12
+    image: ecommerce-airflow:3.4.1-python3.12
     container_name: airflow-init
     init: true
     mem_limit: ${AIRFLOW_INIT_MEM_LIMIT:-1g}
@@ -101,7 +101,7 @@ services:
 
   airflow-api-server:
     build: .
-    image: ecommerce-airflow:3.3.1-python3.12
+    image: ecommerce-airflow:3.4.1-python3.12
     container_name: airflow-api-server
     restart: unless-stopped
     init: true
@@ -173,7 +173,7 @@ services:
 
   airflow-scheduler:
     build: .
-    image: ecommerce-airflow:3.3.1-python3.12
+    image: ecommerce-airflow:3.4.1-python3.12
     container_name: airflow-scheduler
     restart: unless-stopped
     init: true
@@ -253,7 +253,7 @@ services:
 
   airflow-dag-processor:
     build: .
-    image: ecommerce-airflow:3.3.1-python3.12
+    image: ecommerce-airflow:3.4.1-python3.12
     container_name: airflow-dag-processor
     restart: unless-stopped
     init: true
@@ -313,7 +313,7 @@ services:
 
   airflow-triggerer:
     build: .
-    image: ecommerce-airflow:3.3.1-python3.12
+    image: ecommerce-airflow:3.4.1-python3.12
     container_name: airflow-triggerer
     restart: unless-stopped
     init: true
