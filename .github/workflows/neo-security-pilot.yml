@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-nested-uv-hardening]
+    branches: [upgrade/neo-p08-docker-cli-hardening]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +33,10 @@ jobs:
       - name: Verify nested uv and prek environment
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'tool_env="$HOME/.local/share/uv/tools/prek"; uv pip check --python "$tool_env/bin/python"; "$tool_env/bin/python" -c "from importlib.metadata import version; assert version(\"uv\") == \"0.13.4\""; "$tool_env/bin/uv" --version; "$tool_env/bin/uvx" --version; "$tool_env/bin/prek" --version' | tee "$RUNNER_TEMP/neo-nested-uv.txt"
+      - name: Verify container-only Docker CLI removal and host CLI
+        run: |
+          docker --version
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'test ! -e /usr/bin/docker; if command -v docker >/dev/null 2>&1; then exit 1; fi; if dpkg-query -W -f="\${Status}" docker-ce-cli 2>/dev/null | grep -q "install ok installed"; then exit 1; fi; echo "Container CLI absent; host CLI remains available"' | tee "$RUNNER_TEMP/neo-docker-cli.txt"
       - name: Record patched runtime package inventory
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W' > "$RUNNER_TEMP/neo-os-inventory.txt"
@@ -63,6 +67,7 @@ jobs:
             ${{ runner.temp }}/neo-os-inventory.txt
             ${{ runner.temp }}/neo-python-inventory.json
             ${{ runner.temp }}/neo-nested-uv.txt
+            ${{ runner.temp }}/neo-docker-cli.txt
           if-no-files-found: warn
           retention-days: 7
 

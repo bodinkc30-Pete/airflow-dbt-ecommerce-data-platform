@@ -36,6 +36,18 @@ RUN set -eu; \
     done; \
     if [ -n "$packages" ]; then apt-get install -y --no-install-recommends --only-upgrade $packages; fi; \
     rm -rf /var/lib/apt/lists/*
+# Candidate runtime has no DAG-level Docker CLI use; remove only the CLI package.
+# Fail closed if apt proposes any other package removal or installation.
+RUN set -eu; \
+    test "$(dpkg-query -S /usr/bin/docker)" = 'docker-ce-cli: /usr/bin/docker'; \
+    plan="$(LC_ALL=C apt-get -s remove docker-ce-cli)"; \
+    printf '%s\n' "$plan"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')" = docker-ce-cli; \
+    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Inst" || $1 == "Conf" {print $2}')"; \
+    apt-get remove -y docker-ce-cli; \
+    test ! -e /usr/bin/docker; \
+    if command -v docker >/dev/null 2>&1; then exit 1; fi
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth
