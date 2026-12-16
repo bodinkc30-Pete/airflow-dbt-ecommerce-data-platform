@@ -1,0 +1,110 @@
+name: NEO scanner coverage audit
+
+on:
+  push:
+    branches: [upgrade/neo-p08-scanner-coverage-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Rebuild unchanged candidate (no push)
+        run: docker build --pull -t neo-coverage-audit:${{ github.sha }} .
+      - name: Capture exact image identity and dpkg inventory
+        run: |
+          set -euo pipefail
+          docker image inspect neo-coverage-audit:${{ github.sha }} --format '{{.Id}} {{.Size}}' > "$RUNNER_TEMP/image-identity.txt"
+          docker run --rm --network none --user 0 --entrypoint dpkg-query neo-coverage-audit:${{ github.sha }} -W -f='${binary:Package}\t${Version}\t${Architecture}\t${Status}\n' > "$RUNNER_TEMP/dpkg-inventory.tsv"
+      - name: Install exact prior Trivy version
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
+        with:
+          version: v0.70.0
+      - name: Strict Trivy JSON inventory and vulnerability scan
+        run: |
+          set -euo pipefail
+          trivy --version | tee "$RUNNER_TEMP/trivy-version.txt"
+          trivy image --help | grep -- '--list-all-pkgs'
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed=false --list-all-pkgs --format json --output "$RUNNER_TEMP/trivy-inventory.json" --exit-code 1 --timeout 10m neo-coverage-audit:${{ github.sha }}
+      - name: Reconcile OS inventory and locate setuptools findings
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/trivy-inventory.json"
+          test -s "$RUNNER_TEMP/dpkg-inventory.tsv"
+          python - "$RUNNER_TEMP" <<'PY'
+          import collections, json, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          scan = json.loads((d / "trivy-inventory.json").read_text())
+          inventory = []
+          for line in (d / "dpkg-inventory.tsv").read_text().splitlines():
+              name, version, arch, status = line.split("\t")
+              if status.endswith("ok installed"):
+                  inventory.append({"name": name.split(":")[0], "version": version, "arch": arch, "status": status})
+          os_results = [r for r in scan.get("Results", []) if r.get("Class") == "os-pkgs"]
+          assert os_results, "No OS package result; cannot reconcile"
+          packages = [p for r in os_results for p in r.get("Packages", [])]
+          assert packages, "No OS package inventory; cannot reconcile"
+          def norm(p):
+              return (p.get("Name", "").split(":")[0], p.get("Version", ""), p.get("Arch", ""))
+          idx = collections.defaultdict(list)
+          for p in packages:
+              name, version, arch = norm(p)
+              idx[name].append({"version": version, "arch": arch})
+          missing = []
+          version_or_arch_diff = []
+          matched = []
+          for p in inventory:
+              options = idx.get(p["name"], [])
+              if not options:
+                  missing.append(p)
+              elif not any(v["version"] == p["version"] and v["arch"] == p["arch"] for v in options):
+                  version_or_arch_diff.append({"dpkg": p, "scanner": options})
+              else:
+                  matched.append(p)
+          inv_names = {p["name"] for p in inventory}
+          scanner_only = [p for p in packages if norm(p)[0] not in inv_names]
+          setuptools = []
+          counts = collections.Counter()
+          for r in scan.get("Results", []):
+              for v in r.get("Vulnerabilities", []):
+                  counts[v.get("Severity", "UNKNOWN")] += 1
+                  if "setuptools" in v.get("PkgName", "").lower():
+                      setuptools.append({"target": r.get("Target"), "class": r.get("Class"), "type": r.get("Type"), "vulnerability": v})
+          result = {
+              "metadata_os": scan.get("Metadata", {}).get("OS"),
+              "os_targets": [r.get("Target") for r in os_results],
+              "installed_count": len(inventory),
+              "scanner_package_rows": len(packages),
+              "exact_matches": len(matched),
+              "missing_names": missing,
+              "version_or_arch_differences": version_or_arch_diff,
+              "scanner_only": scanner_only,
+              "setuptools_findings": setuptools,
+              "severity_counts": dict(counts),
+              "release_authorized": False,
+              "interpretation": "Inventory differences require review, not automatic false-positive classification. Rebuild and vulnerability database may differ from baseline."
+          }
+          (d / "coverage-reconciliation.json").write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
+          PY
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-scanner-coverage-audit
+          path: |
+            ${{ runner.temp }}/image-identity.txt
+            ${{ runner.temp }}/dpkg-inventory.tsv
+            ${{ runner.temp }}/trivy-version.txt
+            ${{ runner.temp }}/trivy-inventory.json
+            ${{ runner.temp }}/coverage-reconciliation.json
+          if-no-files-found: warn
+          retention-days: 7
