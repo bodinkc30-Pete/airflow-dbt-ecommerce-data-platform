@@ -1,0 +1,56 @@
+name: NEO upstream base identity probe
+
+on:
+  push:
+    branches: [upgrade/neo-p08-upstream-base-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: airflow-3.4.1
+            image: apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
+          - name: airflow-3.4.0
+            image: apache/airflow:slim-3.4.0-python3.12@sha256:2d3e42b9de0eca948b9a869817068fedcb8a8eac9827b1e6215de3329d59335f
+    steps:
+      - name: Pull exact official image
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker pull --platform linux/amd64 "$IMAGE"
+      - name: Record actual image identity and installed toolchain
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          docker image inspect "$IMAGE" --format '{{json .RepoDigests}} {{json .Config.User}} {{.Id}} {{.Size}}' | tee "$RUNNER_TEMP/image-identity.txt"
+          docker run --rm --network none --entrypoint /bin/bash "$IMAGE" -ec '
+            cat /etc/os-release
+            printf "\n--- runtime ---\n"
+            id
+            python --version
+            python -c "import sys; assert sys.version_info[:2] == (3, 12)"
+            airflow version
+            printf "\n--- installed commands ---\n"
+            for cmd in apt-get dpkg-query docker uv uvx prek curl; do
+              if command -v "$cmd"; then :; else printf "%s: absent\n" "$cmd"; fi
+            done
+            printf "\n--- package inventory ---\n"
+            if command -v dpkg-query >/dev/null; then dpkg-query -W; fi
+          ' | tee "$RUNNER_TEMP/base-probe.txt"
+      - name: Upload probe evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-base-probe-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/image-identity.txt
+            ${{ runner.temp }}/base-probe.txt
+          if-no-files-found: warn
+          retention-days: 7
