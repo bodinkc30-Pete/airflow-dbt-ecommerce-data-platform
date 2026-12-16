@@ -1,0 +1,3 @@
+# P08 targeted Python security remediation candidate
+
+Baseline Trivy run 49572097204: 357 HIGH / 12 CRITICAL entries. Debian 248/5, Python 85/7, Java 10/0, Docker binary 12/0, uv and uvx 1/0 each. Four experimental version changes based on reported fixed versions: Authlib 1.9.0 -> 1.9.1; GitPython 3.1.59 -> 3.2.1; LiteLLM 1.82.6 -> 1.95.0; snowflake-connector-python 4.6.0 -> 4.7.1. Compatibility not yet proven. No base image, Airflow, direct dbt/AWS, release workflow or application changes. OAuthlib major upgrade deferred; Debian unfixed and other findings remain. No scan suppression, no ignore-unfixed, no publishing or deployment. Existing PR #1 is unrelated and left unchanged.
