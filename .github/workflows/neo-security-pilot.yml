@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-debian13-migration]
+    branches: [upgrade/neo-p08-dhi-compatibility]
   workflow_dispatch:
 
 permissions:
@@ -32,14 +32,14 @@ jobs:
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'command -v airflow; command -v dbt; command -v curl; airflow version; dbt --version'
       - name: Verify Debian 13 and Python 3.12 runtime
         run: |
-          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec '. /etc/os-release; test "$ID" = debian; test "$VERSION_ID" = 13; cat /etc/os-release; python -c "import sys; assert sys.version_info[:2] == (3, 12)"' | tee "$RUNNER_TEMP/neo-base-os.txt"
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec '. /etc/os-release; cat /etc/os-release; test "$ID" = dhi; test "$ID_LIKE" = debian; test "$VERSION_ID" = 13; test "$VERSION_CODENAME" = trixie; python -c "import sys; assert sys.version_info[:2] == (3, 12)"' | tee "$RUNNER_TEMP/neo-base-os.txt"
       - name: Verify nested uv and prek environment
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'tool_env="$HOME/.local/share/uv/tools/prek"; if [ -e "$tool_env" ]; then uv pip check --python "$tool_env/bin/python"; "$tool_env/bin/python" -c "from importlib.metadata import version; assert version(\"uv\") == \"0.13.4\""; "$tool_env/bin/uv" --version; "$tool_env/bin/uvx" --version; "$tool_env/bin/prek" --version; else if command -v prek >/dev/null 2>&1; then exit 1; fi; echo "Bundled prek environment absent"; fi' | tee "$RUNNER_TEMP/neo-nested-uv.txt"
       - name: Verify container-only Docker CLI removal and host CLI
         run: |
           docker --version
-          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'test ! -e /usr/bin/docker; if command -v docker >/dev/null 2>&1; then exit 1; fi; if dpkg-query -W -f="\${Status}" docker-ce-cli 2>/dev/null | grep -q "install ok installed"; then exit 1; fi; echo "Container CLI absent; host CLI remains available"' | tee "$RUNNER_TEMP/neo-docker-cli.txt"
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'test ! -e /usr/bin/docker; test ! -e /usr/python/bin/docker; if command -v docker >/dev/null 2>&1; then exit 1; fi; if dpkg-query -W -f="\${Status}" docker-ce-cli 2>/dev/null | grep -q "install ok installed"; then exit 1; fi; echo "Container CLI absent; host CLI remains available"' | tee "$RUNNER_TEMP/neo-docker-cli.txt"
       - name: Record patched runtime package inventory
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W' > "$RUNNER_TEMP/neo-os-inventory.txt"

@@ -1,6 +1,6 @@
 FROM apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
 
-RUN set -eu; . /etc/os-release; test "$ID" = debian; test "$VERSION_ID" = 13; python --version
+RUN set -eu; . /etc/os-release; cat /etc/os-release; test "$ID" = dhi; test "$ID_LIKE" = debian; test "$VERSION_ID" = 13; test "$VERSION_CODENAME" = trixie; python --version
 
 COPY requirements-dbt.txt /tmp/requirements-dbt.txt
 COPY requirements-airflow-cloud.txt /tmp/requirements-airflow-cloud.txt
@@ -43,17 +43,20 @@ RUN set -eu; \
     done; \
     if [ -n "$packages" ]; then apt-get install -y --no-install-recommends --only-upgrade $packages; fi; \
     rm -rf /var/lib/apt/lists/*
-# Preserve CLI-free runtime; if upstream includes docker-ce-cli, remove only that package.
+# DHI relocates Docker CLI; validate the installed package before removal.
 RUN set -eu; \
-    if [ -e /usr/bin/docker ]; then \
-        test "$(dpkg-query -S /usr/bin/docker)" = 'docker-ce-cli: /usr/bin/docker'; \
-        plan="$(LC_ALL=C apt-get -s remove docker-ce-cli)"; \
-        printf '%s\n' "$plan"; \
-        test "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')" = docker-ce-cli; \
-        test -z "$(printf '%s\n' "$plan" | awk '$1 == "Inst" || $1 == "Conf" {print $2}')"; \
-        apt-get remove -y docker-ce-cli; \
-    fi; \
+    cli="$(command -v docker)"; \
+    test "$cli" = /usr/python/bin/docker; \
+    test -f "$cli"; \
+    test "$(dpkg-query -W -f='${Status}' docker-ce-cli)" = 'install ok installed'; \
+    dpkg-query -L docker-ce-cli | grep -Ex '/usr/(python/)?bin/docker'; \
+    plan="$(LC_ALL=C apt-get -s remove docker-ce-cli)"; \
+    printf '%s\n' "$plan"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')" = docker-ce-cli; \
+    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Inst" || $1 == "Conf" {print $2}')"; \
+    apt-get remove -y docker-ce-cli; \
     test ! -e /usr/bin/docker; \
+    test ! -e /usr/python/bin/docker; \
     if command -v docker >/dev/null 2>&1; then exit 1; fi
 
 RUN mkdir -p /opt/airflow/auth \
