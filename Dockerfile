@@ -71,6 +71,27 @@ RUN set -eu; \
     git --version; \
     rsync --version
 
+# DSA-6716-1: test the supported Trixie Linux userspace-header upgrade.
+# Do not remove held Python development dependencies or change repositories.
+RUN set -eu; \
+    test "$(dpkg-query -W -f='${Status}' linux-libc-dev)" = 'install ok installed'; \
+    before="$(dpkg-query -W -f='${Version}' linux-libc-dev)"; \
+    apt-get update; \
+    apt-cache policy linux-libc-dev; \
+    target="$(LC_ALL=C apt-cache policy linux-libc-dev | awk '$1 == "Candidate:" {print $2}')"; \
+    test -n "$target"; test "$target" != '(none)'; \
+    dpkg --compare-versions "$target" ge 6.12.122-1; \
+    dpkg --compare-versions "$target" gt "$before"; \
+    dpkg --compare-versions "$target" lt 6.13; \
+    plan="$(LC_ALL=C apt-get -s install --no-install-recommends --only-upgrade "linux-libc-dev=$target")"; \
+    printf '%s\n' "$plan"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}')" = linux-libc-dev; \
+    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}')" = linux-libc-dev; \
+    apt-get install -y --no-install-recommends --only-upgrade "linux-libc-dev=$target"; \
+    test "$(dpkg-query -W -f='${Version}' linux-libc-dev)" = "$target"; \
+    rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth
