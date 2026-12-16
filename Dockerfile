@@ -13,12 +13,23 @@ RUN pip install --no-cache-dir \
     -r /tmp/requirements-security-candidate.txt \
     -r /tmp/requirements-slim-runtime.txt
 
+# Upgrade the separate uv environment bundled with prek; preserve the tool itself.
+RUN set -eu; \
+    tool_env="$HOME/.local/share/uv/tools/prek"; \
+    test -x "$tool_env/bin/python"; \
+    uv pip install --no-cache --python "$tool_env/bin/python" "uv==0.13.4"; \
+    uv pip check --python "$tool_env/bin/python"; \
+    "$tool_env/bin/python" -c "from importlib.metadata import version; assert version('uv') == '0.13.4'"; \
+    "$tool_env/bin/uv" --version; \
+    "$tool_env/bin/uvx" --version; \
+    "$tool_env/bin/prek" --version
+
 USER root
 # Target only packages with available fixes in the hosted Debian baseline.
 RUN set -eu; \
     apt-get update; \
     packages=""; \
-    for pkg in libbrotli1 libperl5.36 perl perl-base perl-modules-5.36 apt bsdutils libapt-pkg6.0 libblkid1 libc-bin libexpat1 libmount1 libpam-modules libpcre2-8-0 libsmartcols1 libssh2-1 libssl3 libuuid1 libzstd1 locales mount openssl util-linux zlib1g; do \
+    for pkg in libbrotli1 libperl5.36 perl perl-base perl-modules-5.36 apt bsdutils libapt-pkg6.0 libblkid1 libc-bin libexpat1 libmount1 libpam-modules libpcre2-8-0 libsmartcols1 libssh2-1 libssl3 libuuid1 libzstd1 locales mount openssl util-linux zlib1g login passwd rsync; do \
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then \
             packages="$packages $pkg"; \
         fi; \

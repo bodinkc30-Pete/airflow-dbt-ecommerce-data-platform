@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-debian-airflow-hardening]
+    branches: [upgrade/neo-p08-nested-uv-hardening]
   workflow_dispatch:
 
 permissions:
@@ -30,6 +30,9 @@ jobs:
         run: |
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "import pandas, pyarrow, dotenv, psycopg2, airflow.providers.postgres, airflow.providers.standard; from importlib.metadata import version; assert version('apache-airflow')=='3.3.1'"
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'command -v airflow; command -v dbt; command -v curl; airflow version; dbt --version'
+      - name: Verify nested uv and prek environment
+        run: |
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'tool_env="$HOME/.local/share/uv/tools/prek"; uv pip check --python "$tool_env/bin/python"; "$tool_env/bin/python" -c "from importlib.metadata import version; assert version(\"uv\") == \"0.13.4\""; "$tool_env/bin/uv" --version; "$tool_env/bin/uvx" --version; "$tool_env/bin/prek" --version' | tee "$RUNNER_TEMP/neo-nested-uv.txt"
       - name: Record patched runtime package inventory
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W' > "$RUNNER_TEMP/neo-os-inventory.txt"
@@ -59,6 +62,7 @@ jobs:
             ${{ runner.temp }}/neo-image-size.txt
             ${{ runner.temp }}/neo-os-inventory.txt
             ${{ runner.temp }}/neo-python-inventory.json
+            ${{ runner.temp }}/neo-nested-uv.txt
           if-no-files-found: warn
           retention-days: 7
 
