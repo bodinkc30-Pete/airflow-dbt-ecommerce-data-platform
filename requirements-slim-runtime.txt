@@ -1,0 +1,7 @@
+# Explicit runtime dependencies restored from Airflow 3.3.0 Python 3.12 constraints.
+apache-airflow-providers-postgres==6.8.0
+apache-airflow-providers-standard==1.15.0
+pandas==2.1.4
+pyarrow==24.0.0
+python-dotenv==1.2.2
+psycopg2-binary==2.9.12
