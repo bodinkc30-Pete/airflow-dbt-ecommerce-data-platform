@@ -1,0 +1,3 @@
+# P08 remaining Python HIGH candidate (not release authorized)
+
+Baseline 2f001fb: full runtime CI passed; strict Trivy 215 HIGH / 5 CRITICAL. Python 5 HIGH and 0 CRITICAL. Upgrade filelock 3.32.7 to 4.2.1, litellm 1.95.0 to 1.100.4, sqlparse 0.5.5 to 0.6.0 using reported fixed versions in Trivy run 49799688948. Resolver, exact versions, pip check, full hosted runtime, and unchanged Trivy gate must be tested. Preserve base, Dockerfile, prior OS and nested uv patches, compose, source and release workflow. Debian unfixed CRITICAL and Docker CLI findings remain outside this candidate. No release, registry push, cloud or main/PR #1 change.

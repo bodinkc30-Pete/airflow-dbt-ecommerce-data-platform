@@ -4,9 +4,13 @@ GitPython==3.2.1
 PyJWT==2.14.0
 anyio==4.14.2
 certifi==2026.10.18
-litellm==1.95.0
+litellm==1.100.4
 snowflake-connector-python==4.7.1
 # Additional fixed-version candidates from Trivy run 49753415296.
 uv==0.13.4
 dnspython==2.9.2
 urllib3==2.8.0
+
+# Remaining Python HIGH candidates from Trivy run 49799688948.
+filelock==4.2.1
+sqlparse==0.6.0
