@@ -10,7 +10,7 @@ def test_candidate_pins_are_exact_and_in_same_install():
         "anyio==4.14.2", "certifi==2026.10.18",
         "litellm==1.100.4", "snowflake-connector-python==4.7.1",
         "uv==0.13.4", "dnspython==2.9.2", "urllib3==2.8.0",
-        "filelock==4.2.1", "sqlparse==0.6.0",
+        "filelock==4.2.1", "sqlparse==0.5.5",
     }
     docker = (ROOT / "Dockerfile").read_text()
     assert docker.count("RUN pip install") == 1

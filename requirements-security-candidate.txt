@@ -13,4 +13,4 @@ urllib3==2.8.0
 
 # Remaining Python HIGH candidates from Trivy run 49799688948.
 filelock==4.2.1
-sqlparse==0.6.0
+sqlparse==0.5.5
