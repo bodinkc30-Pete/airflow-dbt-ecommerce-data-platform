@@ -1,0 +1,79 @@
+name: NEO runtime package dependency audit
+
+on:
+  push:
+    branches: [upgrade/neo-p08-runtime-package-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Rebuild unchanged candidate for audit (no push)
+        run: docker build --pull -t neo-package-audit:${{ github.sha }} .
+      - name: Record package state and simulate removal (no changes)
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user 0 --entrypoint /bin/bash neo-package-audit:${{ github.sha }} -ec '
+            cat /etc/os-release
+            printf "\n--- dpkg inventory with status ---\n"
+            dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"
+            for pkg in linux-libc-dev openssh-client libxml2; do
+              printf "\n--- TARGET %s ---\n" "$pkg"
+              dpkg-query -W -f="\${Package}\t\${Version}\t\${Depends}\t\${Status}\n" "$pkg"
+              printf "\n--- apt-cache installed reverse dependencies ---\n"
+              if command -v apt-cache >/dev/null; then
+                apt-cache rdepends --installed "$pkg" || printf "apt-cache unavailable for target\n"
+              fi
+              printf "\n--- apt-get simulation only ---\n"
+              if LC_ALL=C apt-get -s remove "$pkg"; then
+                printf "SIMULATION_EXIT=0\n"
+              else
+                rc=$?
+                printf "SIMULATION_EXIT=%s\n" "$rc"
+              fi
+            done
+          ' | tee "$RUNNER_TEMP/neo-package-audit.txt"
+      - name: Inspect Python metadata and bundled wheels
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint python -i neo-package-audit:${{ github.sha }} - <<'PY' | tee "$RUNNER_TEMP/neo-python-package-audit.json"
+          import importlib.metadata as md
+          import json, pathlib, re, sys, zipfile
+          roots = [pathlib.Path('/usr/python'), pathlib.Path('/home/airflow/.local')]
+          matches = []
+          for root in roots:
+              if not root.exists():
+                  continue
+              for p in root.rglob('*'):
+                  name = p.name.lower()
+                  if p.is_file() and (name == 'metadata' or name == 'pkg-info'):
+                      if 'setuptools' in p.parent.name.lower():
+                          lines = p.read_text(encoding='utf-8', errors='replace').splitlines()
+                          matches.append({'path': str(p), 'metadata': [x for x in lines if x.startswith(('Name:', 'Version:'))][:2]})
+                  elif p.is_file() and name.endswith('.whl') and 'setuptools' in name:
+                      with zipfile.ZipFile(p) as z:
+                          for member in z.namelist():
+                              if member.lower().startswith('setuptools-') and member.endswith('/METADATA'):
+                                  lines = z.read(member).decode('utf-8', errors='replace').splitlines()
+                                  matches.append({'path': str(p), 'member': member, 'metadata': [x for x in lines if x.startswith(('Name:', 'Version:'))][:2]})
+          packages = sorted(({'name': d.metadata.get('Name'), 'version': d.version, 'location': str(d.locate_file(''))} for d in md.distributions()), key=lambda x: ((x['name'] or '').lower(), x['version']))
+          print(json.dumps({'python': sys.version, 'setuptools_locations': matches, 'active_distributions': packages}, indent=2))
+          PY
+      - name: Upload read-only audit evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-runtime-package-audit
+          path: |
+            ${{ runner.temp }}/neo-package-audit.txt
+            ${{ runner.temp }}/neo-python-package-audit.json
+          if-no-files-found: warn
+          retention-days: 7
