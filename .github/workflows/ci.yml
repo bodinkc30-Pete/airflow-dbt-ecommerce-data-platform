@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, upgrade/p08-engineering-standard, upgrade/neo-p08-dhi-compatibility]
+    branches: [main, upgrade/p08-engineering-standard, upgrade/neo-p08-openssh-isolated]
 
 permissions:
   contents: read
@@ -160,7 +160,7 @@ jobs:
   docker-deployment:
     name: Hardened Docker Runtime
     needs: [quality, data-integration]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/upgrade/p08-engineering-standard' || github.ref == 'refs/heads/upgrade/neo-p08-dhi-compatibility')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/upgrade/p08-engineering-standard' || github.ref == 'refs/heads/upgrade/neo-p08-openssh-isolated')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

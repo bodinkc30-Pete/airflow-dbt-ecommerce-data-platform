@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-dhi-compatibility]
+    branches: [upgrade/neo-p08-openssh-isolated]
   workflow_dispatch:
 
 permissions:
@@ -40,9 +40,13 @@ jobs:
         run: |
           docker --version
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'test ! -e /usr/bin/docker; test ! -e /usr/python/bin/docker; if command -v docker >/dev/null 2>&1; then exit 1; fi; if dpkg-query -W -f="\${Status}" docker-ce-cli 2>/dev/null | grep -q "install ok installed"; then exit 1; fi; echo "Container CLI absent; host CLI remains available"' | tee "$RUNNER_TEMP/neo-docker-cli.txt"
+      - name: Verify isolated SSH client removal and retained local tools
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'for cmd in ssh scp sftp; do if command -v "$cmd" >/dev/null 2>&1; then exit 1; fi; done; if dpkg-query -W -f="\${Status}" openssh-client 2>/dev/null | grep -q "ok installed"; then exit 1; fi; git --version; rsync --version; echo "SSH client absent; local Git and rsync commands available"' | tee "$RUNNER_TEMP/neo-ssh-client.txt"
       - name: Record patched runtime package inventory
         run: |
-          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W' > "$RUNNER_TEMP/neo-os-inventory.txt"
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"' > "$RUNNER_TEMP/neo-os-inventory.txt"
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -m pip list --format=json > "$RUNNER_TEMP/neo-python-inventory.json"
       - name: Record image size
         run: docker image inspect neo-airflow-security:${{ github.sha }} --format '{{.Size}}' | tee "$RUNNER_TEMP/neo-image-size.txt"
@@ -72,6 +76,7 @@ jobs:
             ${{ runner.temp }}/neo-nested-uv.txt
             ${{ runner.temp }}/neo-docker-cli.txt
             ${{ runner.temp }}/neo-base-os.txt
+            ${{ runner.temp }}/neo-ssh-client.txt
           if-no-files-found: warn
           retention-days: 7
 

@@ -59,6 +59,18 @@ RUN set -eu; \
     test ! -e /usr/python/bin/docker; \
     if command -v docker >/dev/null 2>&1; then exit 1; fi
 
+# Candidate excludes SSH transports; remove only openssh-client after an exact apt plan.
+RUN set -eu; \
+    test "$(dpkg-query -W -f='${Status}' openssh-client)" = 'install ok installed'; \
+    plan="$(LC_ALL=C apt-get -s remove openssh-client)"; \
+    printf '%s\n' "$plan"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')" = openssh-client; \
+    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Inst" || $1 == "Conf" {print $2}')"; \
+    apt-get remove -y openssh-client; \
+    for cmd in ssh scp sftp; do if command -v "$cmd" >/dev/null 2>&1; then exit 1; fi; done; \
+    git --version; \
+    rsync --version
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth
