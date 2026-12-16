@@ -1,4 +1,4 @@
-FROM apache/airflow:slim-3.3.0-python3.12@sha256:6bdbf2e7bf07ebc793f39f4066ebff80b9fa7bac16b44ef6cf60987523f7c8f0
+FROM apache/airflow:slim-3.3.1-python3.12@sha256:d060a79d6763fa7b47a6ad5e4dc563d402285635c51a6cf2507eb7bfc42d4a49
 
 COPY requirements-dbt.txt /tmp/requirements-dbt.txt
 COPY requirements-airflow-cloud.txt /tmp/requirements-airflow-cloud.txt
@@ -18,7 +18,7 @@ USER root
 RUN set -eu; \
     apt-get update; \
     packages=""; \
-    for pkg in libbrotli1 libperl5.36 perl perl-base perl-modules-5.36; do \
+    for pkg in libbrotli1 libperl5.36 perl perl-base perl-modules-5.36 apt bsdutils libapt-pkg6.0 libblkid1 libc-bin libexpat1 libmount1 libpam-modules libpcre2-8-0 libsmartcols1 libssh2-1 libssl3 libuuid1 libzstd1 locales mount openssl util-linux zlib1g; do \
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then \
             packages="$packages $pkg"; \
         fi; \

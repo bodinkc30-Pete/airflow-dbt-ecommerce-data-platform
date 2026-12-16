@@ -6,3 +6,7 @@ anyio==4.14.2
 certifi==2026.10.18
 litellm==1.95.0
 snowflake-connector-python==4.7.1
+# Additional fixed-version candidates from Trivy run 49753415296.
+uv==0.13.4
+dnspython==2.9.2
+urllib3==2.8.0
