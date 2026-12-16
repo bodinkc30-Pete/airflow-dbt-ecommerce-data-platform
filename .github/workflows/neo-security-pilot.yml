@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-python-compatible]
+    branches: [upgrade/neo-p08-filelock-isolated]
   workflow_dispatch:
 
 permissions:
@@ -25,7 +25,7 @@ jobs:
       - name: Check installed dependency consistency and candidate versions
         run: |
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -m pip check
-          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.100.4','snowflake-connector-python':'4.7.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0','filelock':'4.2.1','sqlparse':'0.5.5'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.95.0','snowflake-connector-python':'4.7.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0','filelock':'4.2.1','sqlparse':'0.5.5'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
       - name: Verify explicit slim runtime imports and executables
         run: |
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "import pandas, pyarrow, dotenv, psycopg2, airflow.providers.postgres, airflow.providers.standard; from importlib.metadata import version; assert version('apache-airflow')=='3.3.1'"

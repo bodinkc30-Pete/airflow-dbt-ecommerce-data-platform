@@ -1,0 +1,3 @@
+# P08 isolated filelock candidate (not release authorized)
+
+The prior two candidates failed pip resolution. dbt-core 1.12.0 requires sqlparse below 0.6.0; LiteLLM 1.100.4 requires boto3 at least 1.43.1, while the project pins 1.43.0. Retain sqlparse 0.5.5, LiteLLM 1.95.0 and boto3 1.43.0. Test filelock 4.2.1 alone against last runtime-passing candidate 2f001fb. Do not use --no-deps or scanner exemptions. Existing sqlparse and LiteLLM findings remain open; AWS SDK changes require separate review. Preserve Dockerfile, application and release workflow. Full hosted runtime and strict security scan are required. No main/PR #1 change, registry push, or deployment.
