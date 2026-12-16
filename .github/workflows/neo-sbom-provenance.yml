@@ -1,0 +1,92 @@
+name: NEO SBOM provenance investigation
+
+on:
+  push:
+    branches: [upgrade/neo-p08-sbom-provenance]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Pull exact upstream and rebuild unchanged candidate
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
+          docker build --pull -t neo-sbom-audit:${{ github.sha }} .
+      - name: Inspect immutable image layers and final files without modifying packages
+        run: |
+          set -euo pipefail
+          base='apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8'
+          candidate='neo-sbom-audit:${{ github.sha }}'
+          for scope in upstream candidate; do
+            if [ "$scope" = upstream ]; then image="$base"; else image="$candidate"; fi
+            docker image inspect "$image" --format '{{json .RootFS.Layers}}' > "$RUNNER_TEMP/$scope-layers.json"
+            docker run --rm --network none --user 0 --read-only --entrypoint python -i "$image" - <<'PY' > "$RUNNER_TEMP/$scope-files.json"
+          import os, pathlib, json, zipfile, hashlib, importlib.metadata as md
+          metadata = []
+          archives = []
+          sboms = []
+          errors = []
+          excluded = {'proc', 'sys', 'dev', 'run'}
+          for current, dirs, files in os.walk('/', followlinks=False, onerror=lambda e: errors.append(str(e))):
+              if current == '/':
+                  dirs[:] = [d for d in dirs if d not in excluded]
+              for name in files:
+                  p = pathlib.Path(current, name)
+                  lower = name.lower()
+                  try:
+                      if not p.is_file() or p.is_symlink():
+                          continue
+                      if lower in ('metadata', 'pkg-info') and 'setuptools' in str(p.parent).lower():
+                          lines = p.read_text(encoding='utf-8', errors='replace').splitlines()
+                          metadata.append({'path': str(p), 'fields': [x for x in lines if x.startswith(('Name:', 'Version:'))][:2]})
+                      elif lower.endswith(('.whl', '.zip', '.egg')) and p.stat().st_size <= 150_000_000:
+                          if not zipfile.is_zipfile(p):
+                              continue
+                          with zipfile.ZipFile(p) as z:
+                              for member in z.infolist():
+                                  if 'setuptools' in member.filename.lower() and member.filename.lower().endswith(('/metadata', '/pkg-info')) and member.file_size <= 1_000_000:
+                                      text = z.read(member).decode('utf-8', errors='replace').splitlines()
+                                      archives.append({'archive': str(p), 'member': member.filename, 'fields': [x for x in text if x.startswith(('Name:', 'Version:'))][:2]})
+                      elif ('sbom' in str(p).lower() or lower.endswith(('.spdx.json', '.cdx.json', '.spdx'))) and p.stat().st_size <= 40_000_000:
+                          data = p.read_bytes()
+                          if b'setuptools' in data.lower():
+                              sboms.append({'path': str(p), 'sha256': hashlib.sha256(data).hexdigest(), 'contains_70_3_0': b'70.3.0' in data, 'contains_84_2_1': b'84.2.1' in data})
+                  except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
+                      errors.append({'path': str(p), 'error': str(e)})
+          print(json.dumps({'active_setuptools': md.version('setuptools'), 'metadata': metadata, 'archives': archives, 'sbom_candidates': sboms, 'errors': errors, 'scope_limits': 'No symlink traversal, pseudo-filesystems excluded, bounded archive/metadata sizes. Presence of a version string is not proof of an SBOM component.'}, indent=2))
+          PY
+          done
+      - name: Compare SBOM layer provenance
+        run: |
+          python - "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          needle = 'sha256:b1870b72795cbd84b96ad0318e729007d39bb60f62f0a99dbdad8d399d4892db'
+          u = json.loads((d / 'upstream-layers.json').read_text())
+          c = json.loads((d / 'candidate-layers.json').read_text())
+          result = {'sbom_finding_diffid': needle, 'in_upstream': needle in u, 'in_candidate': needle in c, 'upstream_layer_count': len(u), 'candidate_layer_count': len(c), 'upstream_is_prefix': c[:len(u)] == u, 'release_authorized': False}
+          (d / 'layer-provenance.json').write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
+          PY
+      - name: Upload provenance evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-sbom-provenance
+          path: |
+            ${{ runner.temp }}/upstream-layers.json
+            ${{ runner.temp }}/candidate-layers.json
+            ${{ runner.temp }}/upstream-files.json
+            ${{ runner.temp }}/candidate-files.json
+            ${{ runner.temp }}/layer-provenance.json
+          if-no-files-found: warn
+          retention-days: 7
