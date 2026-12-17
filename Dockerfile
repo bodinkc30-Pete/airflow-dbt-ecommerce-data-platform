@@ -71,6 +71,32 @@ RUN set -eu; \
     git --version; \
     rsync --version
 
+# DSA-6716-1: upgrade only the audited DHI Linux userspace headers.
+# Keep the configured repositories, held development packages and strict scan intact.
+RUN set -eu; \
+    test "$(dpkg-query -W -f='${Status}' linux-libc-dev)" = 'install ok installed'; \
+    before="$(dpkg-query -W -f='${Version}' linux-libc-dev)"; \
+    expected='6.12.122-1+deb13u0+dhi0'; \
+    dpkg --compare-versions "$expected" ge 6.12.122-1; \
+    apt-get update; \
+    apt-cache policy linux-libc-dev; \
+    target="$(LC_ALL=C apt-cache policy linux-libc-dev | awk '$1 == "Candidate:" {print $2}')"; \
+    test "$target" = "$expected"; \
+    if [ "$before" != "$expected" ]; then \
+        dpkg --compare-versions "$target" gt "$before"; \
+        plan="$(LC_ALL=C apt-get -s install --no-install-recommends --only-upgrade "linux-libc-dev=$target")"; \
+        printf '%s\n' "$plan"; \
+        test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}')" = linux-libc-dev; \
+        test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')"; \
+        test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}')" = linux-libc-dev; \
+        apt-get install -y --no-install-recommends --only-upgrade "linux-libc-dev=$target"; \
+    fi; \
+    test "$(dpkg-query -W -f='${Version}' linux-libc-dev)" = "$expected"; \
+    apt-get check; \
+    test -r /usr/include/linux/version.h; \
+    test -r /usr/include/linux/types.h; \
+    rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth

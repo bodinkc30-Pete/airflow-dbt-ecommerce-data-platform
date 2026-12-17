@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-litellm-boto3]
+    branches: [upgrade/neo-p08-linux-headers-dhi]
   workflow_dispatch:
 
 permissions:
@@ -94,6 +94,10 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'for cmd in ssh scp sftp; do if command -v "$cmd" >/dev/null 2>&1; then exit 1; fi; done; if dpkg-query -W -f="\${Status}" openssh-client 2>/dev/null | grep -q "ok installed"; then exit 1; fi; git --version; rsync --version; echo "SSH client absent; local Git and rsync commands available"' | tee "$RUNNER_TEMP/neo-ssh-client.txt"
+      - name: Verify DHI Linux userspace headers and retained header files
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" linux-libc-dev)"; test "$v" = "6.12.122-1+deb13u0+dhi0"; dpkg --compare-versions "$v" ge 6.12.122-1; test -r /usr/include/linux/version.h; test -r /usr/include/linux/types.h; printf "%s\n" "$v"; dpkg-query -S /usr/include/linux/version.h /usr/include/linux/types.h' | tee "$RUNNER_TEMP/neo-linux-headers.txt"
       - name: Record patched runtime package inventory
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"' > "$RUNNER_TEMP/neo-os-inventory.txt"
@@ -127,6 +131,7 @@ jobs:
             ${{ runner.temp }}/neo-docker-cli.txt
             ${{ runner.temp }}/neo-base-os.txt
             ${{ runner.temp }}/neo-ssh-client.txt
+            ${{ runner.temp }}/neo-linux-headers.txt
           if-no-files-found: warn
           retention-days: 7
 
