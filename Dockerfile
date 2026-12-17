@@ -157,6 +157,28 @@ RUN set -eu; \
     git --version; \
     rm -rf /var/lib/apt/lists/*
 
+# DHI wget advisory backport: upgrade only the audited installed package.
+RUN set -eu; \
+    expected='1.25.0-2+deb13u0+dhi3'; \
+    prior='1.25.0-2+deb13u0+dhi2'; \
+    test "$(dpkg-query -W -f='${Status}' wget)" = 'install ok installed'; \
+    test "$(dpkg-query -W -f='${Version}' wget)" = "$prior"; \
+    apt-get update; \
+    apt-cache policy wget; \
+    target="$(LC_ALL=C apt-cache policy wget | awk '$1 == "Candidate:" {print $2}')"; \
+    test "$target" = "$expected"; \
+    dpkg --compare-versions "$target" gt "$prior"; \
+    plan="$(LC_ALL=C apt-get -s install --no-install-recommends --only-upgrade "wget=$expected")"; \
+    printf '%s\n' "$plan"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}')" = wget; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}')" = wget; \
+    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" || $1 == "Purg" {print $2}')"; \
+    apt-get install -y --no-install-recommends --only-upgrade "wget=$expected"; \
+    test "$(dpkg-query -W -f='${Version}' wget)" = "$expected"; \
+    apt-get check; \
+    wget --version; \
+    rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth

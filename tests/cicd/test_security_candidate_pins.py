@@ -74,7 +74,7 @@ def test_dhi_sudo_upgrade_preserves_policy():
 def test_dhi_curl_pair_upgrade_is_bounded():
     docker = (ROOT / "Dockerfile").read_text()
     marker = "# DHI curl advisory backports: upgrade the audited curl/libcurl pair together."
-    block = docker.split(marker, 1)[1].split("RUN mkdir -p /opt/airflow/auth", 1)[0]
+    block = docker.split(marker, 1)[1].split("RUN set -eu;", 1)[1].split("\n\n", 1)[0]
     assert "expected='8.14.1-2+deb13u7+dhi4'" in block
     assert "prior='8.14.1-2+deb13u7+dhi2'" in block
     assert 'test "$target" = "$expected"' in block
@@ -92,3 +92,24 @@ def test_dhi_curl_pair_upgrade_is_bounded():
     assert "neo-curl.txt" in workflow
     assert "libcurl.so.4" in workflow
     assert "returncode == 22" in workflow
+
+def test_dhi_wget_upgrade_is_bounded():
+    docker = (ROOT / "Dockerfile").read_text()
+    marker = "# DHI wget advisory backport: upgrade only the audited installed package."
+    block = docker.split(marker, 1)[1].split("RUN mkdir -p /opt/airflow/auth", 1)[0]
+    assert "expected='1.25.0-2+deb13u0+dhi3'" in block
+    assert "prior='1.25.0-2+deb13u0+dhi2'" in block
+    assert 'test "$target" = "$expected"' in block
+    assert "apt-get -s install --no-install-recommends --only-upgrade" in block
+    assert "apt-get install -y --no-install-recommends --only-upgrade" in block
+    assert '"wget=$expected"' in block
+    assert '== "Inst"' in block and '== "Conf"' in block
+    assert '== "Remv"' in block and '== "Purg"' in block
+    assert "apt-get check" in block
+    assert "apt-get remove" not in block
+    assert "apt-get dist-upgrade" not in block
+    workflow = (ROOT / ".github/workflows/neo-security-pilot.yml").read_text()
+    assert "Verify DHI wget version and offline redirect boundary" in workflow
+    assert "neo-wget.txt" in workflow
+    assert "received['target'] is None" in workflow
+    assert "returncode == 8" in workflow

@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-curl-dhi]
+    branches: [upgrade/neo-p08-wget-dhi]
   workflow_dispatch:
 
 permissions:
@@ -138,6 +138,60 @@ jobs:
                   worker.join(timeout=5)
           print('libcurl runtime, offline HTTP success, and HTTP error semantics passed')
           PY
+      - name: Verify DHI wget version and offline redirect boundary
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" wget)"; test "$v" = "1.25.0-2+deb13u0+dhi3"; printf "%s\n" "$v"; wget --version' | tee "$RUNNER_TEMP/neo-wget.txt"
+          docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY' | tee -a "$RUNNER_TEMP/neo-wget.txt"
+          import subprocess
+          import threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          payload = b'neo-wget-offline-probe'
+          synthetic_header = 'Bearer neo-test-only-not-a-secret'
+          received = {}
+          class Target(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  received['target'] = self.headers.get('Authorization')
+                  self.send_response(200)
+                  self.send_header('Content-Length', str(len(payload)))
+                  self.end_headers()
+                  self.wfile.write(payload)
+          class Origin(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == '/redirect':
+                      received['origin'] = self.headers.get('Authorization')
+                      self.send_response(302)
+                      self.send_header('Location', target_url)
+                      self.end_headers()
+                  elif self.path == '/ok':
+                      self.send_response(200)
+                      self.send_header('Content-Length', str(len(payload)))
+                      self.end_headers()
+                      self.wfile.write(payload)
+                  else:
+                      self.send_error(404)
+          with ThreadingHTTPServer(('127.0.0.1', 0), Target) as target:
+              target_url = f'http://localhost:{target.server_port}/target'
+              with ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin:
+                  servers = (target, origin)
+                  workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
+                  for worker in workers:
+                      worker.start()
+                  try:
+                      url = f'http://127.0.0.1:{origin.server_port}'
+                      args = ['wget', '--no-config', '--no-proxy', '--quiet', '--timeout=5', '--tries=1', '-O', '-']
+                      assert subprocess.check_output(args + [url + '/ok']) == payload
+                      assert subprocess.run(args + [url + '/missing'], capture_output=True, check=False).returncode == 8
+                      assert subprocess.check_output(args + ['--max-redirect=3', '--header=Authorization: ' + synthetic_header, url + '/redirect']) == payload
+                      assert received.get('origin') == synthetic_header, 'Origin did not receive synthetic header'
+                      assert 'target' in received and received['target'] is None, 'Cross-origin authorization forwarded'
+                  finally:
+                      for server in servers:
+                          server.shutdown()
+                      for worker in workers:
+                          worker.join(timeout=5)
+          print('wget offline HTTP success, error semantics, and redirect header boundary passed')
+          PY
       - name: Record patched runtime package inventory
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"' > "$RUNNER_TEMP/neo-os-inventory.txt"
@@ -174,6 +228,7 @@ jobs:
             ${{ runner.temp }}/neo-linux-headers.txt
             ${{ runner.temp }}/neo-sudo.txt
             ${{ runner.temp }}/neo-curl.txt
+            ${{ runner.temp }}/neo-wget.txt
           if-no-files-found: warn
           retention-days: 7
 
