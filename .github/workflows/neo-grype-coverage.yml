@@ -1,0 +1,96 @@
+name: NEO Grype SBOM coverage audit
+
+on:
+  push:
+    branches: [upgrade/neo-p08-grype-coverage]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      IMAGE_TAG: neo-grype-coverage:${{ github.sha }}
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Rebuild unchanged wget candidate (no push)
+        id: build
+        run: |
+          set -euo pipefail
+          docker build --pull -t "$IMAGE_TAG" .
+          docker image inspect "$IMAGE_TAG" --format '{{.Id}}' > "$RUNNER_TEMP/image-id.txt"
+          docker image inspect "$IMAGE_TAG" --format '{{json .RootFS.Layers}}' > "$RUNNER_TEMP/image-layers.json"
+          docker run --rm --network none --entrypoint cat "$IMAGE_TAG" /etc/os-release > "$RUNNER_TEMP/os-release.txt"
+          docker run --rm --network none --entrypoint dpkg-query "$IMAGE_TAG" -W -f='${binary:Package}\t${Version}\t${Architecture}\t${Status}\n' > "$RUNNER_TEMP/dpkg-inventory.tsv"
+      - name: Install pinned Syft and Grype with release digests
+        id: install
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/scanner-bin"
+          install_tool() {
+            local name="$1" version="$2" hash="$3" archive
+            archive="$RUNNER_TEMP/${name}_${version}_linux_amd64.tar.gz"
+            curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --output "$archive" "https://github.com/anchore/${name}/releases/download/v${version}/${name}_${version}_linux_amd64.tar.gz"
+            printf '%s  %s\n' "$hash" "$archive" | sha256sum --check
+            tar -xzf "$archive" -C "$RUNNER_TEMP/scanner-bin" "$name"
+          }
+          install_tool syft 1.57.2 ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+          install_tool grype 0.122.1 f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
+          "$RUNNER_TEMP/scanner-bin/syft" version | tee "$RUNNER_TEMP/syft-version.txt"
+          "$RUNNER_TEMP/scanner-bin/grype" version | tee "$RUNNER_TEMP/grype-version.txt"
+          "$RUNNER_TEMP/scanner-bin/grype" db update
+          "$RUNNER_TEMP/scanner-bin/grype" db status -o json > "$RUNNER_TEMP/grype-db-status.json"
+      - name: Catalog final filesystem as Syft JSON
+        id: catalog
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/scanner-bin/syft" scan "docker:$IMAGE_TAG" --scope squashed -o "syft-json=$RUNNER_TEMP/syft.json"
+          sha256sum "$RUNNER_TEMP/syft.json" | tee "$RUNNER_TEMP/sbom-sha256.txt"
+      - name: Strict Grype SBOM scan
+        id: scan
+        env:
+          GRYPE_DB_AUTO_UPDATE: 'false'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/scanner-bin/grype" "sbom:$RUNNER_TEMP/syft.json" --fail-on high -o json --file "$RUNNER_TEMP/grype-sbom.json"
+      - name: Query Grype DB for vendor-confirmed positive control
+        id: db_probe
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        env:
+          GRYPE_DB_AUTO_UPDATE: 'false'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/scanner-bin/grype" db search --pkg libxml2 --vuln DHI-y5nt-r5vm-iv7k-k5aw --output json > "$RUNNER_TEMP/grype-db-control.json"
+          "$RUNNER_TEMP/scanner-bin/grype" db search --pkg libxml2 --vuln CVE-2026-6653 --output json > "$RUNNER_TEMP/grype-db-cve.json"
+      - name: Verify exact OS inventory and positive control
+        if: ${{ always() }}
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+          DB_PROBE_OUTCOME: ${{ steps.db_probe.outcome }}
+        run: python scripts/check_grype_coverage.py "$RUNNER_TEMP"
+      - name: Upload diagnostic evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-grype-coverage
+          path: |
+            ${{ runner.temp }}/image-id.txt
+            ${{ runner.temp }}/image-layers.json
+            ${{ runner.temp }}/os-release.txt
+            ${{ runner.temp }}/dpkg-inventory.tsv
+            ${{ runner.temp }}/syft-version.txt
+            ${{ runner.temp }}/grype-version.txt
+            ${{ runner.temp }}/grype-db-status.json
+            ${{ runner.temp }}/syft.json
+            ${{ runner.temp }}/sbom-sha256.txt
+            ${{ runner.temp }}/grype-sbom.json
+            ${{ runner.temp }}/grype-db-control.json
+            ${{ runner.temp }}/grype-db-cve.json
+            ${{ runner.temp }}/grype-coverage.json
+          if-no-files-found: warn
+          retention-days: 7
