@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-filelock-snowflake]
+    branches: [upgrade/neo-p08-dbt-sqlparse]
   workflow_dispatch:
 
 permissions:
@@ -25,7 +25,20 @@ jobs:
       - name: Check installed dependency consistency and candidate versions
         run: |
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -m pip check
-          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.95.0','snowflake-connector-python':'4.8.1','filelock':'4.2.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.95.0','dbt-core':'1.12.8','sqlparse':'0.6.0','snowflake-connector-python':'4.8.1','filelock':'4.2.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
+      - name: Offline SQL parser and dbt version check
+        run: |
+          docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY'
+          from importlib.metadata import version
+          import sqlparse
+          import dbt.cli.main
+          assert version("dbt-core") == "1.12.8"
+          assert version("sqlparse") == "0.6.0"
+          query = "SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id;"
+          assert sqlparse.parse(query)[0].get_type() == "SELECT"
+          assert len(sqlparse.split("SELECT 1; SELECT 2;")) == 2
+          print("Offline SQL parser and dbt check passed")
+          PY
       - name: Offline Snowflake import and filelock acquire release check
         run: |
           docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY'
