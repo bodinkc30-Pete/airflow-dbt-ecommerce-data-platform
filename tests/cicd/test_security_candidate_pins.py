@@ -37,7 +37,7 @@ def test_dbt_sqlparse_security_pins():
 def test_dhi_linux_headers_upgrade_is_bounded():
     docker = (ROOT / "Dockerfile").read_text()
     marker = "# DSA-6716-1: upgrade only the audited DHI Linux userspace headers."
-    block = docker.split(marker, 1)[1].split("RUN mkdir -p /opt/airflow/auth", 1)[0]
+    block = docker.split(marker, 1)[1].split("RUN set -eu;", 1)[1].split("\n\n", 1)[0]
     assert "expected='6.12.122-1+deb13u0+dhi0'" in block
     assert 'test "$target" = "$expected"' in block
     assert "apt-get -s install --no-install-recommends --only-upgrade" in block
@@ -55,7 +55,7 @@ def test_dhi_linux_headers_upgrade_is_bounded():
 def test_dhi_sudo_upgrade_preserves_policy():
     docker = (ROOT / "Dockerfile").read_text()
     marker = "# CVE-2026-150135: upgrade only the audited DHI sudo package."
-    block = docker.split(marker, 1)[1].split("RUN mkdir -p /opt/airflow/auth", 1)[0]
+    block = docker.split(marker, 1)[1].split("RUN set -eu;", 1)[1].split("\n\n", 1)[0]
     assert "expected='1.9.16p2-3+deb13u5+dhi2'" in block
     assert 'test "$target" = "$expected"' in block
     assert "apt-get -s install --no-install-recommends --only-upgrade" in block
@@ -70,3 +70,25 @@ def test_dhi_sudo_upgrade_preserves_policy():
     workflow = (ROOT / ".github/workflows/neo-security-pilot.yml").read_text()
     assert "Verify DHI sudo package and policy syntax without elevation" in workflow
     assert "neo-sudo.txt" in workflow
+
+def test_dhi_curl_pair_upgrade_is_bounded():
+    docker = (ROOT / "Dockerfile").read_text()
+    marker = "# DHI curl advisory backports: upgrade the audited curl/libcurl pair together."
+    block = docker.split(marker, 1)[1].split("RUN mkdir -p /opt/airflow/auth", 1)[0]
+    assert "expected='8.14.1-2+deb13u7+dhi4'" in block
+    assert "prior='8.14.1-2+deb13u7+dhi2'" in block
+    assert 'test "$target" = "$expected"' in block
+    assert "for pkg in curl libcurl4t64" in block
+    assert "apt-get -s install --no-install-recommends --only-upgrade" in block
+    assert "apt-get install -y --no-install-recommends --only-upgrade" in block
+    assert '"curl=$expected" "libcurl4t64=$expected"' in block
+    assert '== "Inst"' in block and '== "Conf"' in block
+    assert '== "Remv"' in block and '== "Purg"' in block
+    assert "apt-get check" in block
+    assert "apt-get remove" not in block
+    assert "apt-get dist-upgrade" not in block
+    workflow = (ROOT / ".github/workflows/neo-security-pilot.yml").read_text()
+    assert "Verify DHI curl pair and offline HTTP transfer" in workflow
+    assert "neo-curl.txt" in workflow
+    assert "libcurl.so.4" in workflow
+    assert "returncode == 22" in workflow

@@ -131,6 +131,32 @@ RUN set -eu; \
     visudo -c; \
     rm -rf /var/lib/apt/lists/*
 
+# DHI curl advisory backports: upgrade the audited curl/libcurl pair together.
+RUN set -eu; \
+    expected='8.14.1-2+deb13u7+dhi4'; \
+    prior='8.14.1-2+deb13u7+dhi2'; \
+    apt-get update; \
+    for pkg in curl libcurl4t64; do \
+        test "$(dpkg-query -W -f='${Status}' "$pkg")" = 'install ok installed'; \
+        test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$prior"; \
+        apt-cache policy "$pkg"; \
+        target="$(LC_ALL=C apt-cache policy "$pkg" | awk '$1 == "Candidate:" {print $2}')"; \
+        test "$target" = "$expected"; \
+        dpkg --compare-versions "$target" gt "$prior"; \
+    done; \
+    allowed="$(printf '%s\n' curl libcurl4t64 | sort)"; \
+    plan="$(LC_ALL=C apt-get -s install --no-install-recommends --only-upgrade "curl=$expected" "libcurl4t64=$expected")"; \
+    printf '%s\n' "$plan"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}' | sort)" = "$allowed"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}' | sort)" = "$allowed"; \
+    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" || $1 == "Purg" {print $2}')"; \
+    apt-get install -y --no-install-recommends --only-upgrade "curl=$expected" "libcurl4t64=$expected"; \
+    for pkg in curl libcurl4t64; do test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$expected"; done; \
+    apt-get check; \
+    curl --version; \
+    git --version; \
+    rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth

@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-sudo-dhi]
+    branches: [upgrade/neo-p08-curl-dhi]
   workflow_dispatch:
 
 permissions:
@@ -103,6 +103,41 @@ jobs:
           set -euo pipefail
           docker run --rm --network none --user 0 --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" sudo)"; test "$v" = "1.9.16p2-3+deb13u5+dhi2"; printf "%s\n" "$v"; stat -c "%a:%u:%g %n" /usr/bin/sudo /etc/sudoers; visudo -c' | tee "$RUNNER_TEMP/neo-sudo.txt"
           docker run --rm --network none --entrypoint sudo neo-airflow-security:${{ github.sha }} --version >> "$RUNNER_TEMP/neo-sudo.txt"
+      - name: Verify DHI curl pair and offline HTTP transfer
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'for pkg in curl libcurl4t64; do v="$(dpkg-query -W -f="\${Version}" "$pkg")"; test "$v" = "8.14.1-2+deb13u7+dhi4"; printf "%s %s\n" "$pkg" "$v"; done; curl --version; git --version' | tee "$RUNNER_TEMP/neo-curl.txt"
+          docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY' | tee -a "$RUNNER_TEMP/neo-curl.txt"
+          import ctypes
+          import subprocess
+          import threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          lib = ctypes.CDLL('libcurl.so.4')
+          lib.curl_version.restype = ctypes.c_char_p
+          assert lib.curl_version().decode().startswith('libcurl/8.14.1')
+          payload = b'neo-curl-offline-probe'
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path != '/ok':
+                      self.send_error(404)
+                      return
+                  self.send_response(200)
+                  self.send_header('Content-Length', str(len(payload)))
+                  self.end_headers()
+                  self.wfile.write(payload)
+          with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+              worker = threading.Thread(target=server.serve_forever, daemon=True)
+              worker.start()
+              try:
+                  url = f'http://127.0.0.1:{server.server_port}'
+                  args = ['curl', '-q', '--noproxy', '*', '--fail', '--silent', '--show-error', '--max-time', '5']
+                  assert subprocess.check_output(args + [url + '/ok']) == payload
+                  assert subprocess.run(args + [url + '/missing'], capture_output=True, check=False).returncode == 22
+              finally:
+                  server.shutdown()
+                  worker.join(timeout=5)
+          print('libcurl runtime, offline HTTP success, and HTTP error semantics passed')
+          PY
       - name: Record patched runtime package inventory
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"' > "$RUNNER_TEMP/neo-os-inventory.txt"
@@ -138,6 +173,7 @@ jobs:
             ${{ runner.temp }}/neo-ssh-client.txt
             ${{ runner.temp }}/neo-linux-headers.txt
             ${{ runner.temp }}/neo-sudo.txt
+            ${{ runner.temp }}/neo-curl.txt
           if-no-files-found: warn
           retention-days: 7
 
