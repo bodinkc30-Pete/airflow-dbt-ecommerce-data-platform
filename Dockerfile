@@ -97,6 +97,40 @@ RUN set -eu; \
     test -r /usr/include/linux/types.h; \
     rm -rf /var/lib/apt/lists/*
 
+# CVE-2026-150135: upgrade only the audited DHI sudo package.
+# Do not change sudoers policy or the existing sudo executable permission bits.
+RUN set -eu; \
+    test "$(dpkg-query -W -f='${Status}' sudo)" = 'install ok installed'; \
+    before="$(dpkg-query -W -f='${Version}' sudo)"; \
+    expected='1.9.16p2-3+deb13u5+dhi2'; \
+    before_mode="$(stat -c '%a:%u:%g' /usr/bin/sudo)"; \
+    sudoers_before="$(sha256sum /etc/sudoers)"; \
+    sudoers_mode_before="$(stat -c '%a:%u:%g' /etc/sudoers)"; \
+    sudoers_d_before="$(if [ -d /etc/sudoers.d ]; then find /etc/sudoers.d -type f -exec sha256sum {} + | sort; fi)"; \
+    sudoers_d_modes_before="$(if [ -d /etc/sudoers.d ]; then find /etc/sudoers.d -printf '%y %m %u %g %p %l\n' | sort; fi)"; \
+    apt-get update; \
+    apt-cache policy sudo; \
+    target="$(LC_ALL=C apt-cache policy sudo | awk '$1 == "Candidate:" {print $2}')"; \
+    test "$target" = "$expected"; \
+    if [ "$before" != "$expected" ]; then \
+        dpkg --compare-versions "$target" gt "$before"; \
+        plan="$(LC_ALL=C apt-get -s install --no-install-recommends --only-upgrade "sudo=$target")"; \
+        printf '%s\n' "$plan"; \
+        test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}')" = sudo; \
+        test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')"; \
+        test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}')" = sudo; \
+        apt-get install -y --no-install-recommends --only-upgrade "sudo=$target"; \
+    fi; \
+    test "$(dpkg-query -W -f='${Version}' sudo)" = "$expected"; \
+    test "$(stat -c '%a:%u:%g' /usr/bin/sudo)" = "$before_mode"; \
+    test "$(sha256sum /etc/sudoers)" = "$sudoers_before"; \
+    test "$(stat -c '%a:%u:%g' /etc/sudoers)" = "$sudoers_mode_before"; \
+    test "$(if [ -d /etc/sudoers.d ]; then find /etc/sudoers.d -type f -exec sha256sum {} + | sort; fi)" = "$sudoers_d_before"; \
+    test "$(if [ -d /etc/sudoers.d ]; then find /etc/sudoers.d -printf '%y %m %u %g %p %l\n' | sort; fi)" = "$sudoers_d_modes_before"; \
+    apt-get check; \
+    visudo -c; \
+    rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth

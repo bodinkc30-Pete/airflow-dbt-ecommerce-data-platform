@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-linux-headers-dhi]
+    branches: [upgrade/neo-p08-sudo-dhi]
   workflow_dispatch:
 
 permissions:
@@ -98,6 +98,11 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" linux-libc-dev)"; test "$v" = "6.12.122-1+deb13u0+dhi0"; dpkg --compare-versions "$v" ge 6.12.122-1; test -r /usr/include/linux/version.h; test -r /usr/include/linux/types.h; printf "%s\n" "$v"; dpkg-query -S /usr/include/linux/version.h /usr/include/linux/types.h' | tee "$RUNNER_TEMP/neo-linux-headers.txt"
+      - name: Verify DHI sudo package and policy syntax without elevation
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user 0 --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" sudo)"; test "$v" = "1.9.16p2-3+deb13u5+dhi2"; printf "%s\n" "$v"; stat -c "%a:%u:%g %n" /usr/bin/sudo /etc/sudoers; visudo -c' | tee "$RUNNER_TEMP/neo-sudo.txt"
+          docker run --rm --network none --entrypoint sudo neo-airflow-security:${{ github.sha }} --version >> "$RUNNER_TEMP/neo-sudo.txt"
       - name: Record patched runtime package inventory
         run: |
           docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"' > "$RUNNER_TEMP/neo-os-inventory.txt"
@@ -132,6 +137,7 @@ jobs:
             ${{ runner.temp }}/neo-base-os.txt
             ${{ runner.temp }}/neo-ssh-client.txt
             ${{ runner.temp }}/neo-linux-headers.txt
+            ${{ runner.temp }}/neo-sudo.txt
           if-no-files-found: warn
           retention-days: 7
 
