@@ -2,7 +2,7 @@ name: NEO Container security pilot
 
 on:
   push:
-    branches: [upgrade/neo-p08-dbt-sqlparse]
+    branches: [upgrade/neo-p08-litellm-boto3]
   workflow_dispatch:
 
 permissions:
@@ -25,7 +25,27 @@ jobs:
       - name: Check installed dependency consistency and candidate versions
         run: |
           docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -m pip check
-          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.95.0','dbt-core':'1.12.8','sqlparse':'0.6.0','snowflake-connector-python':'4.8.1','filelock':'4.2.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.100.4','boto3':'1.43.1','dbt-core':'1.12.8','sqlparse':'0.6.0','snowflake-connector-python':'4.8.1','filelock':'4.2.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
+      - name: Offline LiteLLM import and stubbed S3 paginator check
+        run: |
+          docker run --rm --network none -e AWS_EC2_METADATA_DISABLED=true -e LITELLM_LOCAL_MODEL_COST_MAP=True --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY'
+          from importlib.metadata import version
+          import boto3
+          import botocore.session
+          from botocore.stub import Stubber
+          import litellm
+          assert version("litellm") == "1.100.4"
+          assert version("boto3") == "1.43.1"
+          session = botocore.session.get_session()
+          session.set_credentials("test", "test")
+          client = boto3.session.Session(botocore_session=session).client("s3", region_name="us-east-1")
+          with Stubber(client) as stub:
+              stub.add_response("list_objects_v2", {"IsTruncated": False, "Contents": [{"Key": "landing/test.csv"}]}, {"Bucket": "test-bucket", "Prefix": "landing/"})
+              pages = list(client.get_paginator("list_objects_v2").paginate(Bucket="test-bucket", Prefix="landing/"))
+              assert pages[0]["Contents"][0]["Key"] == "landing/test.csv"
+              stub.assert_no_pending_responses()
+          print("Offline LiteLLM import and stubbed S3 paginator passed")
+          PY
       - name: Offline SQL parser and dbt version check
         run: |
           docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY'
