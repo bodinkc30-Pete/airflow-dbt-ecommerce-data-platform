@@ -1,0 +1,103 @@
+name: NEO residual security audit
+
+on:
+  push:
+    branches: [upgrade/neo-p08-residual-security-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  residual-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Rebuild candidate without publishing
+        id: build
+        run: docker build --pull -t neo-residual-audit:${{ github.sha }} .
+      - name: Record image provenance and installed inventory
+        run: |
+          set -euo pipefail
+          docker image inspect neo-residual-audit:${{ github.sha }} --format '{{json .RootFS.Layers}}' > "$RUNNER_TEMP/image-layers.json"
+          docker image inspect neo-residual-audit:${{ github.sha }} --format '{{.Id}}' > "$RUNNER_TEMP/image-id.txt"
+          docker run --rm --network none --user 0 --entrypoint bash neo-residual-audit:${{ github.sha }} -ec 'dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"' > "$RUNNER_TEMP/os-inventory.txt"
+          docker run --rm --network none --entrypoint python neo-residual-audit:${{ github.sha }} -m pip list --format=json > "$RUNNER_TEMP/python-inventory.json"
+      - name: Record exact pip vendored SBOM components and file hashes
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user 0 --entrypoint python -i neo-residual-audit:${{ github.sha }} - <<'PY' > "$RUNNER_TEMP/pip-vendor-evidence.json"
+          import hashlib
+          import json
+          from pathlib import Path
+          from importlib.metadata import version
+          paths = [
+              Path("/usr/lib/python3/dist-packages/pip/_vendor/bom.cdx.json"),
+              Path("/usr/python/lib/python3/dist-packages/pip/_vendor/bom.cdx.json"),
+              Path("/home/airflow/.local/lib/python3.12/site-packages/pip/_vendor/bom.cdx.json"),
+          ]
+          records = []
+          for path in paths:
+              if not path.is_file():
+                  records.append({"path": str(path), "present": False})
+                  continue
+              raw = path.read_bytes()
+              contents = json.loads(raw)
+              components = [c for c in contents.get("components", []) if c.get("name", "").lower() == "setuptools" or "setuptools" in str(c.get("purl", "")).lower()]
+              vendor_file = path.parent / "pkg_resources" / "__init__.py"
+              records.append({"path": str(path), "present": True, "sha256": hashlib.sha256(raw).hexdigest(), "setuptools_components": components, "vendored_pkg_resources_present": vendor_file.is_file(), "vendored_pkg_resources_sha256": hashlib.sha256(vendor_file.read_bytes()).hexdigest() if vendor_file.is_file() else None})
+          print(json.dumps({"active_pip": version("pip"), "active_setuptools": version("setuptools"), "records": records}, indent=2))
+          PY
+      - name: Inspect repository policies and simulate installed package upgrades
+        run: |
+          set -euo pipefail
+          docker run --rm --user 0 --entrypoint bash neo-residual-audit:${{ github.sha }} -ec '
+            set -euo pipefail
+            apt-get update
+            for pkg in linux-libc-dev libxml2 krb5-user libgssapi-krb5-2 curl libcurl4t64 libexpat1 libexpat1-dev sqlite3 libsqlite3-0 util-linux libblkid1 libmount1 libuuid1 git wget sudo; do
+              printf "\n--- TARGET %s ---\n" "$pkg"
+              if ! dpkg-query -W -f="\${Status}" "$pkg" 2>/dev/null | grep -q "ok installed"; then
+                echo NOT_INSTALLED
+                continue
+              fi
+              apt-cache policy "$pkg"
+              apt-cache rdepends --installed "$pkg"
+              if LC_ALL=C apt-get -s install --no-install-recommends --only-upgrade "$pkg"; then
+                echo SIMULATION_EXIT=0
+              else
+                echo "SIMULATION_EXIT=$?"
+              fi
+            done
+          ' | tee "$RUNNER_TEMP/apt-upgrade-policy.txt"
+      - name: Strict Trivy JSON scan including residual findings
+        if: always() && steps.build.conclusion == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'neo-residual-audit:${{ github.sha }}'
+          scanners: 'vuln'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+          ignore-unfixed: 'false'
+          format: 'json'
+          output: '${{ runner.temp }}/trivy-residual.json'
+          cache: 'false'
+          timeout: '10m'
+      - name: Upload audit evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-residual-security-audit
+          path: |
+            ${{ runner.temp }}/image-layers.json
+            ${{ runner.temp }}/image-id.txt
+            ${{ runner.temp }}/os-inventory.txt
+            ${{ runner.temp }}/python-inventory.json
+            ${{ runner.temp }}/pip-vendor-evidence.json
+            ${{ runner.temp }}/apt-upgrade-policy.txt
+            ${{ runner.temp }}/trivy-residual.json
+          if-no-files-found: error
+          retention-days: 7
