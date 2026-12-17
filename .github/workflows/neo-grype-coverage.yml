@@ -67,6 +67,35 @@ jobs:
           set -euo pipefail
           "$RUNNER_TEMP/scanner-bin/grype" db search --pkg libxml2 --vuln DHI-y5nt-r5vm-iv7k-k5aw --output json > "$RUNNER_TEMP/grype-db-control.json"
           "$RUNNER_TEMP/scanner-bin/grype" db search --pkg libxml2 --vuln CVE-2026-6653 --output json > "$RUNNER_TEMP/grype-db-cve.json"
+      - name: Independently query DHI vendor advisories for cataloged packages
+        if: ${{ always() && steps.catalog.outcome == 'success' }}
+        run: python -m scripts.audit_dhi_inventory "$RUNNER_TEMP"
+      - name: Audit newly identified package candidates without installing
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker run --rm --user 0 --entrypoint bash "$IMAGE_TAG" -ec '
+            export LC_ALL=C
+            apt-get update
+            echo "--- HELD PACKAGES ---"
+            apt-mark showhold
+            for pkg in python3-setuptools python3-setuptools-whl python3-wheel python3-wheel-whl postgresql-client-18 libxml2 sqlite3 libsqlite3-0 libc6 libc-bin python-3.12 libpython-3.12; do
+              echo "--- TARGET $pkg ---"
+              dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n" "$pkg"
+              apt-cache policy "$pkg"
+              apt-cache rdepends --installed "$pkg"
+            done
+            echo "--- SIMULATION setuptools pair ---"
+            if apt-get -s install --no-install-recommends --only-upgrade python3-setuptools python3-setuptools-whl; then echo SIMULATION_EXIT=0; else echo "SIMULATION_EXIT=$?"; fi
+            echo "--- SIMULATION wheel pair ---"
+            if apt-get -s install --no-install-recommends --only-upgrade python3-wheel python3-wheel-whl; then echo SIMULATION_EXIT=0; else echo "SIMULATION_EXIT=$?"; fi
+            echo "--- SIMULATION PostgreSQL client ---"
+            if apt-get -s install --no-install-recommends --only-upgrade postgresql-client-18; then echo SIMULATION_EXIT=0; else echo "SIMULATION_EXIT=$?"; fi
+            echo "--- SIMULATION libxml2 ---"
+            if apt-get -s install --no-install-recommends --only-upgrade libxml2; then echo SIMULATION_EXIT=0; else echo "SIMULATION_EXIT=$?"; fi
+            echo "--- SIMULATION SQLite pair ---"
+            if apt-get -s install --no-install-recommends --only-upgrade sqlite3 libsqlite3-0; then echo SIMULATION_EXIT=0; else echo "SIMULATION_EXIT=$?"; fi
+          ' | tee "$RUNNER_TEMP/apt-candidates.txt"
       - name: Verify exact OS inventory and positive control
         if: ${{ always() }}
         env:
@@ -92,5 +121,8 @@ jobs:
             ${{ runner.temp }}/grype-db-control.json
             ${{ runner.temp }}/grype-db-cve.json
             ${{ runner.temp }}/grype-coverage.json
+            ${{ runner.temp }}/dhi-inventory-audit.json
+            ${{ runner.temp }}/dhi-query-pages.json
+            ${{ runner.temp }}/apt-candidates.txt
           if-no-files-found: warn
           retention-days: 7

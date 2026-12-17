@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from scripts.check_grype_coverage import CONTROL_PACKAGE, CONTROL_VERSION, check
+import pytest
+
+from scripts.check_grype_coverage import CONTROL_PACKAGE, CONTROL_VERSION, check, inventory_rows
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -66,5 +68,29 @@ def test_coverage_workflow_preserves_strict_scan():
     assert "sha256sum --check" in workflow
     assert "continue-on-error" not in workflow
     assert "docker push" not in workflow
+    assert "apt-get -s install" in workflow
+    assert "apt-get install" not in workflow
+    assert "apt-mark showhold" in workflow
+    assert "apt-mark unhold" not in workflow
+    assert "--allow-change-held-packages" not in workflow
     assert "ignore-unfixed: 'false'" in original
     assert "exit-code: '1'" in original
+
+
+def test_held_packages_count_as_installed(tmp_path):
+    path = tmp_path / "dpkg-inventory.tsv"
+    path.write_text(
+        "python-3.12\t3.12.16-10\tamd64\thold ok installed\n"
+        "libxml2:amd64\t2.9.14\tamd64\tinstall ok installed\n"
+        "removed\t1.0\tamd64\tdeinstall ok config-files\n"
+    )
+    assert inventory_rows(path) == {
+        ("python-3.12", "3.12.16-10", "amd64"), ("libxml2", "2.9.14", "amd64"),
+    }
+
+
+def test_unhealthy_installed_package_fails_closed(tmp_path):
+    path = tmp_path / "dpkg-inventory.tsv"
+    path.write_text("bad\t1.0\tamd64\tinstall reinstreq installed\n")
+    with pytest.raises(ValueError, match="dpkg error flag"):
+        inventory_rows(path)

@@ -20,7 +20,12 @@ def inventory_rows(path):
     result = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         name, version, architecture, status = line.split("\t")
-        if status == "install ok installed":
+        # dpkg Status = desired selection, error flag, current state.
+        # A held package is installed; do not confuse selection with state.
+        _, error, state = status.split()
+        if state == "installed":
+            if error != "ok":
+                raise ValueError(f"Installed package has a dpkg error flag: {name}")
             result.add((name.split(":")[0], version, architecture))
     if not result:
         raise ValueError("No installed dpkg packages")
