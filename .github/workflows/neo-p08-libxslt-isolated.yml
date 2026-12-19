@@ -1,0 +1,322 @@
+name: NEO P08 isolated libxslt patch experiment
+
+on:
+  push:
+    branches: [upgrade/neo-p08-libxslt-isolated]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p08-libxslt-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      BEFORE: neo-p08-xslt-before:local
+      AFTER: neo-p08-xslt-after:local
+      PRIOR: '1.1.35-1.2+deb13u3+dhi2'
+      EXPECTED: '1.1.35-1.2+deb13u3+dhi3'
+    steps:
+      - name: Configure isolated evidence paths
+        run: |
+          echo "TRIVY_CACHE_DIR=$RUNNER_TEMP/p08-trivy-cache" >> "$GITHUB_ENV"
+          echo "EVIDENCE=$RUNNER_TEMP/p08-libxslt-evidence" >> "$GITHUB_ENV"
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build baseline and one-package derivative (no registry push)
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          printf '%s\n' "$GITHUB_SHA" > "$EVIDENCE/commit.txt"
+          sha256sum Dockerfile > "$EVIDENCE/application-dockerfile.sha256"
+          docker build --pull -t "$BEFORE" . 2>&1 | tee "$EVIDENCE/build-before.log"
+          docker image inspect "$BEFORE" --format '{{.Id}} {{.Config.User}}' > "$EVIDENCE/before-identity.txt"
+          cat > "$RUNNER_TEMP/Dockerfile.libxslt" <<'DOCKER'
+          FROM neo-p08-xslt-before:local
+          USER root
+          RUN set -eu; \
+              packages='libxslt1.1'; \
+              prior='1.1.35-1.2+deb13u3+dhi2'; \
+              expected='1.1.35-1.2+deb13u3+dhi3'; \
+              export LC_ALL=C; \
+              dpkg --compare-versions "$expected" gt "$prior"; \
+              apt-get update; \
+              set --; \
+              for pkg in $packages; do \
+                  test "$(dpkg-query -W -f='${Status}' "$pkg")" = 'install ok installed'; \
+                  test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$prior"; \
+                  test "$(dpkg-query -W -f='${source:Package}' "$pkg")" = 'libxslt'; \
+                  test "$(dpkg-query -W -f='${source:Version}' "$pkg")" = "$prior"; \
+                  apt-cache policy "$pkg"; \
+                  target="$(apt-cache policy "$pkg" | awk '$1 == "Candidate:" {print $2}')"; \
+                  test "$target" = "$expected"; \
+                  apt-cache show "$pkg=$target" | grep -E '^(Package|Version|Source|Architecture|SHA256):'; \
+                  set -- "$@" "$pkg=$target"; \
+              done; \
+              allowed="$(printf '%s\n' $packages | sort)"; \
+              plan="$(apt-get -s install --no-install-recommends --only-upgrade "$@")"; \
+              printf '%s\n' "$plan"; \
+              test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}' | sort)" = "$allowed"; \
+              test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}' | sort)" = "$allowed"; \
+              test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" || $1 == "Purg" {print $2}')"; \
+              apt-get install -y --no-install-recommends --only-upgrade "$@"; \
+              for pkg in $packages; do \
+                  test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$expected"; \
+                  test "$(dpkg-query -W -f='${source:Version}' "$pkg")" = "$expected"; \
+              done; \
+              apt-get check; \
+              rm -rf /var/lib/apt/lists/*
+          USER airflow
+          DOCKER
+          cp "$RUNNER_TEMP/Dockerfile.libxslt" "$EVIDENCE/Dockerfile.libxslt"
+          mkdir -p "$RUNNER_TEMP/xslt-empty-context"
+          docker build --pull=false --no-cache -f "$RUNNER_TEMP/Dockerfile.libxslt" -t "$AFTER" "$RUNNER_TEMP/xslt-empty-context" 2>&1 | tee "$EVIDENCE/build-after.log"
+      - name: Verify exact delta and original image lineage
+        run: |
+          set -euo pipefail
+          for label in before after; do
+            if [ "$label" = before ]; then image="$BEFORE"; else image="$AFTER"; fi
+            docker image inspect "$image" | python -c 'import hashlib,json,sys; i=json.load(sys.stdin)[0]; fields=("User","Entrypoint","Cmd","Env","WorkingDir","Healthcheck","ExposedPorts","Volumes","Labels","StopSignal","Shell"); safe={"Id":i["Id"],"RootFS":i["RootFS"],"Config":{k:hashlib.sha256(json.dumps(i["Config"].get(k),sort_keys=True).encode()).hexdigest() for k in fields}}; print(json.dumps([safe]))' > "$EVIDENCE/$label-inspect.json"
+            docker run --rm --network none --entrypoint dpkg-query "$image" -W -f='${binary:Package}\t${Version}\t${Architecture}\t${Status}\t${source:Package}\t${source:Version}\n' | LC_ALL=C sort > "$EVIDENCE/$label-dpkg.tsv"
+            docker run --rm --network none --user 0 --entrypoint apt-mark "$image" showhold | LC_ALL=C sort > "$EVIDENCE/$label-held.txt"
+            docker run --rm --network none --entrypoint python "$image" -m pip list --format=json > "$EVIDENCE/$label-python.json"
+          done
+          python - "$EVIDENCE" "$PRIOR" "$EXPECTED" <<'PY'
+          import json, sys
+          from pathlib import Path
+          d = Path(sys.argv[1])
+          prior, expected = sys.argv[2:]
+          def packages(label):
+              rows = [line.split('\t') for line in (d/f'{label}-dpkg.tsv').read_text().splitlines()]
+              assert all(len(row) == 6 for row in rows), rows
+              assert len({row[0] for row in rows}) == len(rows)
+              return {row[0]: row[1:] for row in rows}
+          a, b = packages('before'), packages('after')
+          assert a.keys() == b.keys(), 'Package additions/removals'
+          changed = {k: [a[k], b[k]] for k in a if a[k] != b[k]}
+          print(json.dumps(changed, indent=2))
+          (d/'package-delta.json').write_text(json.dumps(changed, indent=2))
+          targets = {'libxslt1.1'}
+          assert len(changed) == len(targets)
+          assert {k.split(':', 1)[0] for k in changed} == targets
+          for k in changed:
+              assert a[k][0] == prior and b[k][0] == expected
+              assert a[k][1:4] == b[k][1:4]
+              assert a[k][3] == 'libxslt'
+              assert a[k][4] == prior and b[k][4] == expected
+          for image in (a, b):
+              assert {k.split(':', 1)[0] for k, row in image.items() if row[3] == 'libxslt' and row[2] == 'install ok installed'} == targets
+          assert (d/'before-held.txt').read_bytes() == (d/'after-held.txt').read_bytes()
+          def python_packages(label):
+              return {x['name'].lower(): x['version'] for x in json.loads((d/f'{label}-python.json').read_text())}
+          assert python_packages('before') == python_packages('after')
+          ai, bi = (json.loads((d/f'{label}-inspect.json').read_text())[0] for label in ('before','after'))
+          al, bl = ai['RootFS']['Layers'], bi['RootFS']['Layers']
+          assert bl[:len(al)] == al and len(bl) == len(al)+1
+          for key in ('User','Entrypoint','Cmd','Env','WorkingDir','Healthcheck','ExposedPorts','Volumes','Labels','StopSignal','Shell'):
+              assert ai['Config'].get(key) == bi['Config'].get(key), key
+          print('Single-package libxslt version delta, held packages, Python inventory, parent layers and runtime config verified')
+          PY
+      - name: Verify legitimate system libxslt and EXSLT transforms before and after
+        run: |
+          set -euo pipefail
+          for label in before after; do
+            if [ "$label" = before ]; then image="$BEFORE"; else image="$AFTER"; fi
+            docker run --rm --network none --entrypoint python -i "$image" - <<'PY' | tee "$EVIDENCE/$label-control.txt"
+          import ctypes as c
+          import os
+          from importlib.metadata import version
+          
+          import airflow
+          import dbt.cli.main
+          import pandas
+          import psycopg2
+          
+          assert os.getuid() != 0
+          assert version('apache-airflow') == '3.4.1'
+          
+          # Exercise the system libraries, not a bundled Python lxml wheel.
+          xml = c.CDLL('/usr/lib/x86_64-linux-gnu/libxml2.so.2')
+          xslt = c.CDLL('/usr/lib/x86_64-linux-gnu/libxslt.so.1')
+          exslt = c.CDLL('/usr/lib/x86_64-linux-gnu/libexslt.so.0')
+          P, B, I = c.c_void_p, c.c_char_p, c.c_int
+          def bind(lib, name, returns, *args):
+              f = getattr(lib, name)
+              f.restype = returns
+              f.argtypes = args
+              return f
+          read = bind(xml, 'xmlReadMemory', P, B, I, B, B, I)
+          root = bind(xml, 'xmlDocGetRootElement', P, P)
+          content = bind(xml, 'xmlNodeGetContent', P, P)
+          free_doc = bind(xml, 'xmlFreeDoc', None, P)
+          free_memory = c.CFUNCTYPE(None, P).in_dll(xml, 'xmlFree')
+          register = bind(exslt, 'exsltRegisterAll', None)
+          parse = bind(xslt, 'xsltParseStylesheetDoc', P, P)
+          apply = bind(xslt, 'xsltApplyStylesheet', P, P, P, c.POINTER(B))
+          free_style = bind(xslt, 'xsltFreeStylesheet', None, P)
+          register()
+          def read_xml(data):
+              doc = read(data, len(data), None, None, 2048)  # XML_PARSE_NONET
+              assert doc
+              return doc
+          stylesheet = b"""
+          <xsl:stylesheet version="1.0"
+           xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+           xmlns:func="http://exslt.org/functions"
+           xmlns:neo="urn:neo" extension-element-prefixes="func">
+            <func:function name="neo:total">
+              <xsl:param name="rows"/>
+              <func:result select="sum($rows)"/>
+            </func:function>
+            <xsl:template match="/">
+              <total><xsl:value-of select="neo:total(/orders/order)"/></total>
+            </xsl:template>
+          </xsl:stylesheet>
+          """
+          style = parse(read_xml(stylesheet))
+          assert style
+          try:
+              for data, expected in [
+                  (b'<orders><order>19</order><order>23</order></orders>', b'42'),
+                  (b'<orders/>', b'0'),
+              ]:
+                  doc = read_xml(data)
+                  result = None
+                  payload = None
+                  try:
+                      result = apply(style, doc, None)
+                      assert result
+                      element = root(result)
+                      assert element
+                      payload = content(element)
+                      assert payload and c.string_at(payload) == expected
+                      print('EXSLT synthetic total:', expected.decode())
+                  finally:
+                      if payload:
+                          free_memory(payload)
+                      if result:
+                          free_doc(result)
+                      free_doc(doc)
+          finally:
+              free_style(style)
+          print('Non-root system libxslt/EXSLT legitimate transform and application imports passed')
+          PY
+            docker run --rm --network none --entrypoint python "$image" -m pip check | tee -a "$EVIDENCE/$label-control.txt"
+          done
+          echo 'Legitimate synthetic transformations only; no exploit reproduction or production data'
+      - name: Install pinned Trivy scanner
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
+        with:
+          version: v0.70.0
+          cache: false
+      - name: Compare strict scans using one frozen scanner database
+        run: |
+          set -euo pipefail
+          mkdir -p "$TRIVY_CACHE_DIR"
+          cd "$RUNNER_TEMP"
+          touch "$RUNNER_TEMP/p08-empty-ignore"
+          trivy image --download-db-only
+          trivy image --download-java-db-only
+          trivy --version > "$EVIDENCE/trivy-version.txt"
+          hash_db() {
+            (cd "$TRIVY_CACHE_DIR"; find db java-db -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+          }
+          hash_db > "$EVIDENCE/trivy-db-before.sha256"
+          test -s "$EVIDENCE/trivy-db-before.sha256"
+          for label in before after; do
+            if [ "$label" = before ]; then image="$BEFORE"; else image="$AFTER"; fi
+            rc=0
+            trivy image --skip-db-update --skip-java-db-update --offline-scan --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed=false --ignorefile "$RUNNER_TEMP/p08-empty-ignore" --exit-code 1 --format json --output "$EVIDENCE/$label-trivy.json" --timeout 10m "$image" || rc=$?
+            printf '%s\n' "$rc" > "$EVIDENCE/$label-trivy.exit"
+            test "$rc" -le 1
+            python -m json.tool "$EVIDENCE/$label-trivy.json" >/dev/null
+          done
+          hash_db > "$EVIDENCE/trivy-db-after.sha256"
+          cmp "$EVIDENCE/trivy-db-before.sha256" "$EVIDENCE/trivy-db-after.sha256"
+          python - "$EVIDENCE" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from collections import Counter
+          import os
+          d = Path(sys.argv[1])
+          reports = {}
+          identities = {}
+          for label in ('before','after'):
+              obj = json.loads((d/f'{label}-trivy.json').read_text())
+              assert obj.get('Results'), f'{label}: no scanner results'
+              entries = [v for r in obj['Results'] for v in r.get('Vulnerabilities', [])]
+              identities[label] = Counter((r.get('Class', ''), r.get('Type', ''), r.get('Target', '').replace(os.environ[label.upper()], '<image>'), v.get('VulnerabilityID', ''), v.get('PkgName', ''), v.get('Severity', '')) for r in obj['Results'] for v in r.get('Vulnerabilities', []))
+              counts = dict(Counter(v.get('Severity') for v in entries))
+              rc = int((d/f'{label}-trivy.exit').read_text())
+              assert rc == int(bool(entries)), (label, rc, counts)
+              reports[label] = {'counts': counts, 'total': len(entries), 'exit': rc, 'target_cve_matches': sum(v.get('VulnerabilityID') in ('CVE-2025-11731', 'DHI-xlqx-kxcx-3k2t-eusx') for v in entries)}
+          reports['finding_key_fields'] = ['class', 'type', 'normalized_target', 'id', 'package', 'severity', 'count']
+          reports['removed_finding_keys'] = [[*k,n] for k,n in sorted((identities['before']-identities['after']).items())]
+          reports['added_finding_keys'] = [[*k,n] for k,n in sorted((identities['after']-identities['before']).items())]
+          print(json.dumps(reports, indent=2))
+          (d/'trivy-comparison.json').write_text(json.dumps(reports, indent=2))
+          PY
+      - name: Verify exact DHI advisory match against OSV before and after
+        run: |
+          set -euo pipefail
+          python - "$EVIDENCE" "$PRIOR" "$EXPECTED" <<'PY'
+          import json, sys, urllib.request
+          from datetime import datetime, timezone
+          from pathlib import Path
+          d = Path(sys.argv[1])
+          prior, expected = sys.argv[2:]
+          advisory_id = 'DHI-xlqx-kxcx-3k2t-eusx'
+          source = 'libxslt'
+          ecosystem = 'Docker Hardened Images:Debian:13'
+          url = 'https://api.osv.dev/v1/query'
+          observed = {}
+          pages = []
+          for label, ver in [('before', prior), ('after', expected)]:
+              ids = set()
+              seen = set()
+              query = {'package': {'name': source, 'ecosystem': ecosystem}, 'version': ver}
+              while True:
+                  req = urllib.request.Request(url, data=json.dumps(query).encode(), headers={'Content-Type': 'application/json'}, method='POST')
+                  with urllib.request.urlopen(req, timeout=45) as response:
+                      payload = json.load(response)
+                  assert isinstance(payload, dict) and 'error' not in payload
+                  pages.append({'label': label, 'query': dict(query), 'response': payload})
+                  ids.update(v['id'] for v in payload.get('vulns', []))
+                  token = payload.get('next_page_token')
+                  if not token:
+                      break
+                  assert token not in seen and len(seen) < 20
+                  seen.add(token)
+                  query['page_token'] = token
+              observed[label] = sorted(ids)
+              (d/'osv-query-pages.json').write_text(json.dumps(pages, indent=2))
+          residual_id = 'DHI-qx2x-6ftx-n2va-hi7x'
+          result = {'queried_at_utc': datetime.now(timezone.utc).isoformat(), 'advisory': advisory_id, 'source': source, 'prior': prior, 'expected': expected, 'before_ids': observed['before'], 'after_ids': observed['after'], 'positive_control': advisory_id in observed['before'], 'target_absent_after': advisory_id not in observed['after'], 'residual_medium_id': residual_id, 'residual_medium_present_after': residual_id in observed['after'], 'release_authorized': False}
+          print(json.dumps(result, indent=2))
+          (d/'osv-targeted-comparison.json').write_text(json.dumps(result, indent=2))
+          assert result['positive_control'], 'Baseline positive control missing; vendor comparison inconclusive'
+          assert result['target_absent_after'], 'Target advisory still returned'
+          # Other returned advisory IDs are retained, not dismissed or suppressed.
+          PY
+      - name: Enforce unchanged strict candidate security threshold
+        if: always()
+        run: |
+          set -euo pipefail
+          test "$(cat "$EVIDENCE/after-trivy.exit")" = 0
+      - name: Upload isolated diagnostic evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-p08-libxslt-isolated
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: error
+          retention-days: 7
+
+
+
