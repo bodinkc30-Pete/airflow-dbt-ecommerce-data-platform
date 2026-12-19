@@ -1,0 +1,196 @@
+name: NEO P08 isolated libattr1 patch experiment
+
+on:
+  push:
+    branches: [upgrade/neo-p08-libattr1-isolated]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p08-libattr1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      BEFORE: neo-p08-attr-before:local
+      AFTER: neo-p08-attr-after:local
+      PRIOR: '1:2.5.2-3+deb13u0+dhi1'
+      EXPECTED: '1:2.5.2-3+deb13u0+dhi2'
+    steps:
+      - name: Configure isolated evidence paths
+        run: |
+          echo "TRIVY_CACHE_DIR=$RUNNER_TEMP/p08-trivy-cache" >> "$GITHUB_ENV"
+          echo "EVIDENCE=$RUNNER_TEMP/p08-libattr1-evidence" >> "$GITHUB_ENV"
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build baseline and one-package derivative (no registry push)
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          printf '%s\n' "$GITHUB_SHA" > "$EVIDENCE/commit.txt"
+          sha256sum Dockerfile > "$EVIDENCE/application-dockerfile.sha256"
+          docker build --pull -t "$BEFORE" . 2>&1 | tee "$EVIDENCE/build-before.log"
+          docker image inspect "$BEFORE" --format '{{.Id}} {{.Config.User}}' > "$EVIDENCE/before-identity.txt"
+          docker run --rm --network none --entrypoint dpkg-query "$BEFORE" -W -f='${Version}\n' libattr1 | grep -Fx "$PRIOR"
+          cat > "$RUNNER_TEMP/Dockerfile.libattr1" <<'DOCKER'
+          FROM neo-p08-attr-before:local
+          USER root
+          RUN set -eu; \
+              pkg=libattr1; \
+              prior='1:2.5.2-3+deb13u0+dhi1'; \
+              expected='1:2.5.2-3+deb13u0+dhi2'; \
+              export LC_ALL=C; \
+              test "$(dpkg-query -W -f='${Status}' "$pkg")" = 'install ok installed'; \
+              test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$prior"; \
+              dpkg --compare-versions "$expected" gt "$prior"; \
+              apt-get update; \
+              apt-cache policy "$pkg"; \
+              target="$(apt-cache policy "$pkg" | awk '$1 == "Candidate:" {print $2}')"; \
+              test "$target" = "$expected"; \
+              apt-cache show "$pkg=$target" | grep -E '^(Package|Version|Source|Architecture|SHA256):'; \
+              plan="$(apt-get -s install --no-install-recommends --only-upgrade "$pkg=$target")"; \
+              printf '%s\n' "$plan"; \
+              test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}')" = "$pkg"; \
+              test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}')" = "$pkg"; \
+              test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" || $1 == "Purg" {print $2}')"; \
+              apt-get install -y --no-install-recommends --only-upgrade "$pkg=$target"; \
+              test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$expected"; \
+              apt-get check; \
+              rm -rf /var/lib/apt/lists/*
+          USER airflow
+          DOCKER
+          cp "$RUNNER_TEMP/Dockerfile.libattr1" "$EVIDENCE/Dockerfile.libattr1"
+          mkdir -p "$RUNNER_TEMP/attr-empty-context"
+          docker build --pull=false --no-cache -f "$RUNNER_TEMP/Dockerfile.libattr1" -t "$AFTER" "$RUNNER_TEMP/attr-empty-context" 2>&1 | tee "$EVIDENCE/build-after.log"
+      - name: Verify exact delta and original image lineage
+        run: |
+          set -euo pipefail
+          for label in before after; do
+            if [ "$label" = before ]; then image="$BEFORE"; else image="$AFTER"; fi
+            docker image inspect "$image" | python -c 'import hashlib,json,sys; i=json.load(sys.stdin)[0]; fields=("User","Entrypoint","Cmd","Env","WorkingDir","Healthcheck","ExposedPorts","Volumes","Labels","StopSignal","Shell"); safe={"Id":i["Id"],"RootFS":i["RootFS"],"Config":{k:hashlib.sha256(json.dumps(i["Config"].get(k),sort_keys=True).encode()).hexdigest() for k in fields}}; print(json.dumps([safe]))' > "$EVIDENCE/$label-inspect.json"
+            docker run --rm --network none --entrypoint dpkg-query "$image" -W -f='${binary:Package}\t${Version}\t${Architecture}\t${Status}\n' | LC_ALL=C sort > "$EVIDENCE/$label-dpkg.tsv"
+            docker run --rm --network none --user 0 --entrypoint apt-mark "$image" showhold | LC_ALL=C sort > "$EVIDENCE/$label-held.txt"
+            docker run --rm --network none --entrypoint python "$image" -m pip list --format=json > "$EVIDENCE/$label-python.json"
+          done
+          python - "$EVIDENCE" "$PRIOR" "$EXPECTED" <<'PY'
+          import json, sys
+          from pathlib import Path
+          d = Path(sys.argv[1])
+          prior, expected = sys.argv[2:]
+          def packages(label):
+              rows = [line.split('\t') for line in (d/f'{label}-dpkg.tsv').read_text().splitlines()]
+              assert all(len(row) == 4 for row in rows), rows
+              assert len({row[0] for row in rows}) == len(rows)
+              return {row[0]: row[1:] for row in rows}
+          a, b = packages('before'), packages('after')
+          assert a.keys() == b.keys(), 'Package additions/removals'
+          changed = {k: [a[k], b[k]] for k in a if a[k] != b[k]}
+          print(json.dumps(changed, indent=2))
+          (d/'package-delta.json').write_text(json.dumps(changed, indent=2))
+          assert set(changed) in ({'libattr1'}, {'libattr1:amd64'})
+          key = next(iter(changed))
+          assert a[key][0] == prior and b[key][0] == expected
+          assert a[key][1:] == b[key][1:]
+          assert (d/'before-held.txt').read_bytes() == (d/'after-held.txt').read_bytes()
+          def python_packages(label):
+              return {x['name'].lower(): x['version'] for x in json.loads((d/f'{label}-python.json').read_text())}
+          assert python_packages('before') == python_packages('after')
+          ai, bi = (json.loads((d/f'{label}-inspect.json').read_text())[0] for label in ('before','after'))
+          al, bl = ai['RootFS']['Layers'], bi['RootFS']['Layers']
+          assert bl[:len(al)] == al and len(bl) == len(al)+1
+          for key in ('User','Entrypoint','Cmd','Env','WorkingDir','Healthcheck','ExposedPorts','Volumes','Labels','StopSignal','Shell'):
+              assert ai['Config'].get(key) == bi['Config'].get(key), key
+          print('Single package version delta, held packages, Python inventory, parent layers and runtime config verified')
+          PY
+      - name: Verify legitimate libattr and runtime controls before and after
+        run: |
+          set -euo pipefail
+          for label in before after; do
+            if [ "$label" = before ]; then image="$BEFORE"; else image="$AFTER"; fi
+            docker run --rm --network none --entrypoint python -i "$image" - <<'PY' | tee "$EVIDENCE/$label-control.txt"
+          import ctypes, os, shutil
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import airflow, dbt.cli.main, pandas, psycopg2
+          from importlib.metadata import version
+          assert os.getuid() != 0
+          ctypes.CDLL('libattr.so.1')
+          with TemporaryDirectory() as d:
+              file = Path(d) / 'synthetic.txt'
+              file.write_text('neo-only')
+              os.setxattr(file, 'user.neo_probe', b'expected')
+              assert os.getxattr(file, 'user.neo_probe') == b'expected'
+              os.removexattr(file, 'user.neo_probe')
+              assert 'user.neo_probe' not in os.listxattr(file)
+          assert shutil.which('getfattr') is None
+          assert shutil.which('setfattr') is None
+          assert version('apache-airflow') == '3.4.1'
+          print('Non-root synthetic xattr, shared-library load and runtime imports passed; affected command-line tools absent')
+          PY
+            docker run --rm --network none --entrypoint python "$image" -m pip check | tee -a "$EVIDENCE/$label-control.txt"
+          done
+      - name: Install pinned Trivy scanner
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
+        with:
+          version: v0.70.0
+          cache: false
+      - name: Compare strict scans using one frozen scanner database
+        run: |
+          set -euo pipefail
+          mkdir -p "$TRIVY_CACHE_DIR"
+          cd "$RUNNER_TEMP"
+          touch "$RUNNER_TEMP/p08-empty-ignore"
+          trivy image --download-db-only
+          trivy image --download-java-db-only
+          trivy --version > "$EVIDENCE/trivy-version.txt"
+          hash_db() {
+            (cd "$TRIVY_CACHE_DIR"; find db java-db -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+          }
+          hash_db > "$EVIDENCE/trivy-db-before.sha256"
+          test -s "$EVIDENCE/trivy-db-before.sha256"
+          for label in before after; do
+            if [ "$label" = before ]; then image="$BEFORE"; else image="$AFTER"; fi
+            rc=0
+            trivy image --skip-db-update --skip-java-db-update --offline-scan --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed=false --ignorefile "$RUNNER_TEMP/p08-empty-ignore" --exit-code 1 --format json --output "$EVIDENCE/$label-trivy.json" --timeout 10m "$image" || rc=$?
+            printf '%s\n' "$rc" > "$EVIDENCE/$label-trivy.exit"
+            test "$rc" -le 1
+            python -m json.tool "$EVIDENCE/$label-trivy.json" >/dev/null
+          done
+          hash_db > "$EVIDENCE/trivy-db-after.sha256"
+          cmp "$EVIDENCE/trivy-db-before.sha256" "$EVIDENCE/trivy-db-after.sha256"
+          python - "$EVIDENCE" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from collections import Counter
+          d = Path(sys.argv[1])
+          reports = {}
+          for label in ('before','after'):
+              obj = json.loads((d/f'{label}-trivy.json').read_text())
+              assert obj.get('Results'), f'{label}: no scanner results'
+              entries = [v for r in obj['Results'] for v in r.get('Vulnerabilities', [])]
+              counts = dict(Counter(v.get('Severity') for v in entries))
+              rc = int((d/f'{label}-trivy.exit').read_text())
+              assert rc == int(bool(entries)), (label, rc, counts)
+              reports[label] = {'counts': counts, 'total': len(entries), 'exit': rc}
+          print(json.dumps(reports, indent=2))
+          (d/'trivy-comparison.json').write_text(json.dumps(reports, indent=2))
+          PY
+      - name: Enforce unchanged strict candidate security threshold
+        run: |
+          set -euo pipefail
+          test "$(cat "$EVIDENCE/after-trivy.exit")" = 0
+      - name: Upload isolated diagnostic evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-p08-libattr1-isolated
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: error
+          retention-days: 7
+
