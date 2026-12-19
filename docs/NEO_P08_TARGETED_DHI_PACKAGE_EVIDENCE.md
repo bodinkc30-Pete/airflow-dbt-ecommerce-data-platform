@@ -14,3 +14,19 @@
 
 Cyrus SASL source-package group: `libsasl2-2`, `libsasl2-modules`, `libsasl2-modules-db`, `sasl2-bin`.
 Preflight confirms prior `2.1.28+dfsg1-9+deb13u0+dhi2`, candidate `2.1.28+dfsg1-9+deb13u0+dhi3`; apt simulation proposed exactly four upgrades and no new installs/removals. [DHI-lj4q-xsdz-xu4u-q3j6 / CVE-2026-107161](https://osv.dev/vulnerability/DHI-lj4q-xsdz-xu4u-q3j6) specifies this fixed version. Test from unchanged application baseline, not the patched libattr image. Check exact version delta, runtime controls, frozen Trivy DB with finding-level delta and targeted independent OSV positive control. No release authorization; strict gate remains intact.
+
+## Cyrus SASL isolated result (19 December 2026)
+
+- [Commit ccf1f99](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/commit/ccf1f9970f27ad9cc022ea3c9eb43e5e728de002); [Run 50495631194](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/runs/50495631194), job 155807655776; completed with overall failure ONLY at the strict Trivy threshold.
+- Exact four-package version delta from `2.1.28+dfsg1-9+deb13u0+dhi2` to `2.1.28+dfsg1-9+deb13u0+dhi3`; no unintended package changes, held/package inventories and original image layer lineage/config hashes verified.
+- Application imports, non-root system SASL/DIGEST-MD5 plugin load, offline client plugin listing, and pip check passed before and after. No authentic external connection, exploit reproduction, or full application integration regression.
+- Same frozen Trivy database: before and after HIGH 126 / CRITICAL 2 / total 128; both exit 1. No added or removed normalized finding keys under the implemented key comparison; zero targeted CVE matches both before and after.
+- OSV query for exact DHI `cyrus-sasl2` source package at 2026-12-19T13:58:19.789937Z returned `DHI-lj4q-xsdz-xu4u-q3j6` before, no IDs after, positive control true, target_absent_after true. Supports a targeted vendor-backed clearance, not an all-vulnerabilities or production-clearance claim.
+- Artifact `neo-p08-cyrus-sasl-isolated`, ID 17312668552, SHA-256 `6a66fcdbe159968996e7a8fa7905f52a8f29c410d0ea8a24ce23934f04b85077`, expires 26 December 2026 UTC. Log and metadata inspected; downloaded archive bytes not independently verified.
+- Decision: retain the isolated evidence, keep release blocked, proceed with the remaining independently isolated package.
+
+## Next isolated experiment: libxslt
+
+Preflight [Run 50110021257](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/runs/50110021257) confirms exactly one installed `libxslt1.1` upgrade from `1.1.35-1.2+deb13u3+dhi2` to `1.1.35-1.2+deb13u3+dhi3`. [DHI-xlqx-kxcx-3k2t-eusx / CVE-2025-11731](https://osv.dev/vulnerability/DHI-xlqx-kxcx-3k2t-eusx) lists the fixed version. Separate [DHI-qx2x-6ftx-n2va-hi7x / CVE-2015-9019](https://osv.dev/vulnerability/DHI-qx2x-6ftx-n2va-hi7x) still lists the candidate among affected versions. Do not conflate the two records; preserve residual advisory evidence.
+- Same application baseline, independent single-package image derivative; exact dependency delta, system libxslt/EXSLT legitimate synthetic transformations, unchanged runtime configuration, frozen Trivy DB plus targeted OSV positive control and residual-ID check. Local system-library control produced 42 and 0; this is not hosted candidate evidence.
+- No Main, deployment, release workflow or security threshold changes. Full application integration regression remains pending.
