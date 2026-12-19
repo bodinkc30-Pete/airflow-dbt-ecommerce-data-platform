@@ -1,0 +1,623 @@
+name: NEO P08 combined candidate regression
+
+on:
+  push:
+    branches: [upgrade/neo-p08-targeted-combined]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Configure locked host environment
+        shell: bash
+        run: echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/p08-locked-env" >> "$GITHUB_ENV"
+      - name: Install locked host dependencies
+        run: |
+          python -m pip install uv==0.12.10
+          uv sync --locked
+      - name: Compile Python
+        run: uv run --locked python -m compileall -q src tests airflow scripts
+      - name: Ruff
+        run: uv run --locked ruff check src tests airflow scripts
+      - name: Unit and static tests
+        run: |
+          mkdir -p reports
+          uv run --locked pytest tests --ignore=tests/integration --ignore=tests/failure --junitxml=reports/pytest-unit.xml
+      - name: Public repository guard
+        run: uv run --locked python scripts/validate_public_repo.py
+      - name: Deployment static validation
+        run: uv run --locked python scripts/validate_deployment.py --static-only
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: quality-reports
+          path: reports
+          if-no-files-found: ignore
+
+  data-integration:
+    name: PostgreSQL + dbt Integration
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17.10
+        env:
+          POSTGRES_USER: airflow
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: ecommerce
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ecommerce
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ci_postgres_password
+      DBT_POSTGRES_HOST: 127.0.0.1
+      DBT_POSTGRES_PORT: "5432"
+      DBT_POSTGRES_DB: ecommerce
+      DBT_POSTGRES_USER: airflow
+      DBT_POSTGRES_PASSWORD: ci_postgres_password
+      DBT_POSTGRES_ROLE: ecommerce_transformer
+      DBT_THREADS: "2"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Align PostgreSQL observability baseline
+        run: |
+          PG_CONTAINER="${{ job.services.postgres.id }}"
+          docker exec "$PG_CONTAINER" psql -U airflow -d ecommerce -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements';"
+          docker restart "$PG_CONTAINER"
+          for attempt in {1..30}; do
+            if docker exec "$PG_CONTAINER" pg_isready -U airflow -d ecommerce; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "PostgreSQL did not recover after observability restart" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          docker exec "$PG_CONTAINER" psql -U airflow -d ecommerce -Atqc \
+            "SHOW shared_preload_libraries" | grep -Fx "pg_stat_statements"
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Configure locked host environment
+        shell: bash
+        run: echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/p08-locked-env" >> "$GITHUB_ENV"
+      - name: Install locked host dependencies
+        run: |
+          python -m pip install uv==0.12.10
+          uv sync --locked
+      - name: Isolated PostgreSQL backup and restore drill
+        shell: bash
+        run: |
+          set -euo pipefail
+          PG_BIN="$(pg_config --bindir 2>/dev/null || true)"
+          if [[ ! -x "$PG_BIN/initdb" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql postgresql-contrib
+            PG_BIN="$(find /usr/lib/postgresql -type f -name initdb | sort -V | tail -1 | xargs dirname)"
+          fi
+          test -x "$PG_BIN/initdb"
+          mkdir -p reports
+          uv run --locked python scripts/run_engineering_backup_restore.py --pg-bin "$PG_BIN" | tee reports/backup-restore.txt
+      - name: Bootstrap clean database
+        run: uv run --locked python scripts/bootstrap_ci_database.py --seed --repeat 2
+      - name: dbt debug
+        working-directory: dbt
+        run: uv run --locked dbt debug --profiles-dir .
+      - name: dbt source freshness
+        working-directory: dbt
+        run: uv run --locked dbt source freshness --profiles-dir .
+      - name: dbt build
+        working-directory: dbt
+        run: uv run --locked dbt build --profiles-dir .
+      - name: PostgreSQL integration tests
+        run: |
+          mkdir -p reports
+          uv run --locked pytest tests/integration tests/failure --junitxml=reports/pytest-integration.xml
+      - name: Upload dbt and integration artifacts
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: data-integration-artifacts
+          path: |
+            reports
+            dbt/target/manifest.json
+            dbt/target/run_results.json
+            dbt/target/sources.json
+          if-no-files-found: ignore
+
+  docker-deployment:
+    name: Hardened Docker Runtime
+    needs: [quality, data-integration]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/upgrade/neo-p08-targeted-combined'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Configure locked host environment
+        shell: bash
+        run: echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/p08-locked-env" >> "$GITHUB_ENV"
+      - name: Install locked host dependencies
+        run: |
+          python -m pip install uv==0.12.10
+          uv sync --locked
+      - name: Prepare runtime directories
+        run: |
+          mkdir -p data/demo reports
+          sudo install -d -o 50000 -g 0 -m 0775 logs
+          sudo install -d -o 50000 -g 0 -m 0775 dbt/target dbt/logs
+      - name: Start hardened stack
+        run: docker compose up -d --build --wait --wait-timeout 240
+      - name: Bootstrap application database
+        run: uv run --locked python scripts/bootstrap_ci_database.py --seed --repeat 2
+      - name: Validate deployment runtime
+        run: uv run --locked python scripts/validate_deployment.py
+      - name: Run Airflow smoke DAG
+        run: uv run --locked python scripts/run_ci_airflow_smoke.py --timeout 300
+      - name: Capture Docker logs
+        if: always()
+        run: docker compose logs --no-color > reports/docker-compose.log
+      - name: Upload deployment artifacts
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: docker-deployment-artifacts
+          path: reports
+          if-no-files-found: ignore
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v
+
+  security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build disposable image (no push)
+        run: docker build --pull -t neo-airflow-security:${{ github.sha }} .
+      - name: Check patched image runtime imports
+        run: |
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "import airflow, dbt, openpyxl, boto3; print('Runtime imports passed')"
+      - name: Check installed dependency consistency and candidate versions
+        run: |
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -m pip check
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "from importlib.metadata import version; expected={'Authlib':'1.9.1','GitPython':'3.2.1','PyJWT':'2.14.0','anyio':'4.14.2','certifi':'2026.10.18','litellm':'1.100.4','boto3':'1.43.1','dbt-core':'1.12.8','sqlparse':'0.6.0','snowflake-connector-python':'4.8.1','filelock':'4.2.1','uv':'0.13.4','dnspython':'2.9.2','urllib3':'2.8.0'}; actual={k:version(k) for k in expected}; print(actual); assert actual==expected"
+      - name: Offline LiteLLM import and stubbed S3 paginator check
+        run: |
+          docker run --rm --network none -e AWS_EC2_METADATA_DISABLED=true -e LITELLM_LOCAL_MODEL_COST_MAP=True --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY'
+          from importlib.metadata import version
+          import boto3
+          import botocore.session
+          from botocore.stub import Stubber
+          import litellm
+          assert version("litellm") == "1.100.4"
+          assert version("boto3") == "1.43.1"
+          session = botocore.session.get_session()
+          session.set_credentials("test", "test")
+          client = boto3.session.Session(botocore_session=session).client("s3", region_name="us-east-1")
+          with Stubber(client) as stub:
+              stub.add_response("list_objects_v2", {"IsTruncated": False, "Contents": [{"Key": "landing/test.csv"}]}, {"Bucket": "test-bucket", "Prefix": "landing/"})
+              pages = list(client.get_paginator("list_objects_v2").paginate(Bucket="test-bucket", Prefix="landing/"))
+              assert pages[0]["Contents"][0]["Key"] == "landing/test.csv"
+              stub.assert_no_pending_responses()
+          print("Offline LiteLLM import and stubbed S3 paginator passed")
+          PY
+      - name: Offline SQL parser and dbt version check
+        run: |
+          docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY'
+          from importlib.metadata import version
+          import sqlparse
+          import dbt.cli.main
+          assert version("dbt-core") == "1.12.8"
+          assert version("sqlparse") == "0.6.0"
+          query = "SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id;"
+          assert sqlparse.parse(query)[0].get_type() == "SELECT"
+          assert len(sqlparse.split("SELECT 1; SELECT 2;")) == 2
+          print("Offline SQL parser and dbt check passed")
+          PY
+      - name: Offline Snowflake import and filelock acquire release check
+        run: |
+          docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY'
+          from importlib.metadata import version
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from filelock import FileLock
+          import snowflake.connector
+          assert version("snowflake-connector-python") == "4.8.1"
+          assert version("filelock") == "4.2.1"
+          with TemporaryDirectory() as directory:
+              lock = FileLock(str(Path(directory) / "probe.lock"))
+              with lock.acquire(timeout=2):
+                  assert lock.is_locked
+              assert not lock.is_locked
+          print("Offline Snowflake import and filelock acquire/release passed")
+          PY
+      - name: Verify explicit slim runtime imports and executables
+        run: |
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -c "import pandas, pyarrow, dotenv, psycopg2, airflow.providers.postgres, airflow.providers.standard; from importlib.metadata import version; assert version('apache-airflow')=='3.4.1'"
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'command -v airflow; command -v dbt; command -v curl; airflow version; dbt --version'
+      - name: Verify Debian 13 and Python 3.12 runtime
+        run: |
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec '. /etc/os-release; cat /etc/os-release; test "$ID" = dhi; test "$ID_LIKE" = debian; test "$VERSION_ID" = 13; test "$VERSION_CODENAME" = trixie; python -c "import sys; assert sys.version_info[:2] == (3, 12)"' | tee "$RUNNER_TEMP/neo-base-os.txt"
+      - name: Verify nested uv and prek environment
+        run: |
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'tool_env="$HOME/.local/share/uv/tools/prek"; if [ -e "$tool_env" ]; then uv pip check --python "$tool_env/bin/python"; "$tool_env/bin/python" -c "from importlib.metadata import version; assert version(\"uv\") == \"0.13.4\""; "$tool_env/bin/uv" --version; "$tool_env/bin/uvx" --version; "$tool_env/bin/prek" --version; else if command -v prek >/dev/null 2>&1; then exit 1; fi; echo "Bundled prek environment absent"; fi' | tee "$RUNNER_TEMP/neo-nested-uv.txt"
+      - name: Verify container-only Docker CLI removal and host CLI
+        run: |
+          docker --version
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'test ! -e /usr/bin/docker; test ! -e /usr/python/bin/docker; if command -v docker >/dev/null 2>&1; then exit 1; fi; if dpkg-query -W -f="\${Status}" docker-ce-cli 2>/dev/null | grep -q "install ok installed"; then exit 1; fi; echo "Container CLI absent; host CLI remains available"' | tee "$RUNNER_TEMP/neo-docker-cli.txt"
+      - name: Verify isolated SSH client removal and retained local tools
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'for cmd in ssh scp sftp; do if command -v "$cmd" >/dev/null 2>&1; then exit 1; fi; done; if dpkg-query -W -f="\${Status}" openssh-client 2>/dev/null | grep -q "ok installed"; then exit 1; fi; git --version; rsync --version; echo "SSH client absent; local Git and rsync commands available"' | tee "$RUNNER_TEMP/neo-ssh-client.txt"
+      - name: Verify DHI Linux userspace headers and retained header files
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" linux-libc-dev)"; test "$v" = "6.12.122-1+deb13u0+dhi0"; dpkg --compare-versions "$v" ge 6.12.122-1; test -r /usr/include/linux/version.h; test -r /usr/include/linux/types.h; printf "%s\n" "$v"; dpkg-query -S /usr/include/linux/version.h /usr/include/linux/types.h' | tee "$RUNNER_TEMP/neo-linux-headers.txt"
+      - name: Verify DHI sudo package and policy syntax without elevation
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user 0 --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" sudo)"; test "$v" = "1.9.16p2-3+deb13u5+dhi2"; printf "%s\n" "$v"; stat -c "%a:%u:%g %n" /usr/bin/sudo /etc/sudoers; visudo -c' | tee "$RUNNER_TEMP/neo-sudo.txt"
+          docker run --rm --network none --entrypoint sudo neo-airflow-security:${{ github.sha }} --version >> "$RUNNER_TEMP/neo-sudo.txt"
+      - name: Verify DHI curl pair and offline HTTP transfer
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'for pkg in curl libcurl4t64; do v="$(dpkg-query -W -f="\${Version}" "$pkg")"; test "$v" = "8.14.1-2+deb13u7+dhi4"; printf "%s %s\n" "$pkg" "$v"; done; curl --version; git --version' | tee "$RUNNER_TEMP/neo-curl.txt"
+          docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY' | tee -a "$RUNNER_TEMP/neo-curl.txt"
+          import ctypes
+          import subprocess
+          import threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          lib = ctypes.CDLL('libcurl.so.4')
+          lib.curl_version.restype = ctypes.c_char_p
+          assert lib.curl_version().decode().startswith('libcurl/8.14.1')
+          payload = b'neo-curl-offline-probe'
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path != '/ok':
+                      self.send_error(404)
+                      return
+                  self.send_response(200)
+                  self.send_header('Content-Length', str(len(payload)))
+                  self.end_headers()
+                  self.wfile.write(payload)
+          with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+              worker = threading.Thread(target=server.serve_forever, daemon=True)
+              worker.start()
+              try:
+                  url = f'http://127.0.0.1:{server.server_port}'
+                  args = ['curl', '-q', '--noproxy', '*', '--fail', '--silent', '--show-error', '--max-time', '5']
+                  assert subprocess.check_output(args + [url + '/ok']) == payload
+                  assert subprocess.run(args + [url + '/missing'], capture_output=True, check=False).returncode == 22
+              finally:
+                  server.shutdown()
+                  worker.join(timeout=5)
+          print('libcurl runtime, offline HTTP success, and HTTP error semantics passed')
+          PY
+      - name: Verify DHI wget version and offline redirect boundary
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'v="$(dpkg-query -W -f="\${Version}" wget)"; test "$v" = "1.25.0-2+deb13u0+dhi3"; printf "%s\n" "$v"; wget --version' | tee "$RUNNER_TEMP/neo-wget.txt"
+          docker run --rm --network none --entrypoint python -i neo-airflow-security:${{ github.sha }} - <<'PY' | tee -a "$RUNNER_TEMP/neo-wget.txt"
+          import subprocess
+          import threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          payload = b'neo-wget-offline-probe'
+          synthetic_header = 'Bearer neo-test-only-not-a-secret'
+          received = {}
+          class Target(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  received['target'] = self.headers.get('Authorization')
+                  self.send_response(200)
+                  self.send_header('Content-Length', str(len(payload)))
+                  self.end_headers()
+                  self.wfile.write(payload)
+          class Origin(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == '/redirect':
+                      received['origin'] = self.headers.get('Authorization')
+                      self.send_response(302)
+                      self.send_header('Location', target_url)
+                      self.end_headers()
+                  elif self.path == '/ok':
+                      self.send_response(200)
+                      self.send_header('Content-Length', str(len(payload)))
+                      self.end_headers()
+                      self.wfile.write(payload)
+                  else:
+                      self.send_error(404)
+          with ThreadingHTTPServer(('127.0.0.1', 0), Target) as target:
+              target_url = f'http://localhost:{target.server_port}/target'
+              with ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin:
+                  servers = (target, origin)
+                  workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
+                  for worker in workers:
+                      worker.start()
+                  try:
+                      url = f'http://127.0.0.1:{origin.server_port}'
+                      args = ['wget', '--no-config', '--no-proxy', '--quiet', '--timeout=5', '--tries=1', '-O', '-']
+                      assert subprocess.check_output(args + [url + '/ok']) == payload
+                      assert subprocess.run(args + [url + '/missing'], capture_output=True, check=False).returncode == 8
+                      assert subprocess.check_output(args + ['--max-redirect=3', '--header=Authorization: ' + synthetic_header, url + '/redirect']) == payload
+                      assert received.get('origin') == synthetic_header, 'Origin did not receive synthetic header'
+                      assert 'target' in received and received['target'] is None, 'Cross-origin authorization forwarded'
+                  finally:
+                      for server in servers:
+                          server.shutdown()
+                      for worker in workers:
+                          worker.join(timeout=5)
+          print('wget offline HTTP success, error semantics, and redirect header boundary passed')
+          PY
+      - name: Verify exact combined DHI package and source versions
+        run: |
+          set -euo pipefail
+          docker run --rm --network none -i --entrypoint bash neo-airflow-security:${{ github.sha }} -se <<'SH'
+          set -eu
+          for spec in 'libattr1|attr|1:2.5.2-3+deb13u0+dhi2' 'libsasl2-2|cyrus-sasl2|2.1.28+dfsg1-9+deb13u0+dhi3' 'libsasl2-modules|cyrus-sasl2|2.1.28+dfsg1-9+deb13u0+dhi3' 'libsasl2-modules-db|cyrus-sasl2|2.1.28+dfsg1-9+deb13u0+dhi3' 'sasl2-bin|cyrus-sasl2|2.1.28+dfsg1-9+deb13u0+dhi3' 'libxslt1.1|libxslt|1.1.35-1.2+deb13u3+dhi3'; do
+            IFS='|' read -r pkg source expected <<< "$spec"
+            test "$(dpkg-query -W -f='${Status}' "$pkg")" = 'install ok installed'
+            test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$expected"
+            test "$(dpkg-query -W -f='${source:Package}' "$pkg")" = "$source"
+            test "$(dpkg-query -W -f='${source:Version}' "$pkg")" = "$expected"
+            printf '%s %s %s\n' "$pkg" "$source" "$expected"
+          done
+          SH
+      - name: Verify legitimate libattr and runtime controls in combined candidate
+        run: |
+          set -euo pipefail
+          image='neo-airflow-security:${{ github.sha }}'
+          docker run --rm --network none --entrypoint python -i "$image" - <<'PY' | tee "$RUNNER_TEMP/neo-attr-control.txt"
+          import ctypes, os, shutil
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import airflow, dbt.cli.main, pandas, psycopg2
+          from importlib.metadata import version
+          assert os.getuid() != 0
+          ctypes.CDLL('libattr.so.1')
+          with TemporaryDirectory() as d:
+              file = Path(d) / 'synthetic.txt'
+              file.write_text('neo-only')
+              os.setxattr(file, 'user.neo_probe', b'expected')
+              assert os.getxattr(file, 'user.neo_probe') == b'expected'
+              os.removexattr(file, 'user.neo_probe')
+              assert 'user.neo_probe' not in os.listxattr(file)
+          assert shutil.which('getfattr') is None
+          assert shutil.which('setfattr') is None
+          assert version('apache-airflow') == '3.4.1'
+          print('Non-root synthetic xattr, shared-library load and runtime imports passed; affected command-line tools absent')
+          PY
+          docker run --rm --network none --entrypoint python "$image" -m pip check | tee -a "$RUNNER_TEMP/neo-attr-control.txt"
+      - name: Verify legitimate Cyrus SASL client and runtime controls in combined candidate
+        run: |
+          set -euo pipefail
+          image='neo-airflow-security:${{ github.sha }}'
+          docker run --rm --network none --entrypoint python -i "$image" - <<'PY' | tee "$RUNNER_TEMP/neo-sasl-control.txt"
+          import ctypes, os
+          from importlib.metadata import version
+          import airflow, dbt.cli.main, pandas, psycopg2
+          assert os.getuid() != 0
+          ctypes.CDLL('libsasl2.so.2')
+          ctypes.CDLL('/usr/lib/x86_64-linux-gnu/sasl2/libdigestmd5.so.2')
+          assert version('apache-airflow') == '3.4.1'
+          print('Non-root SASL library and DIGEST-MD5 plugin load and application imports passed')
+          PY
+          docker run --rm --network none --entrypoint /usr/sbin/saslpluginviewer "$image" -c > "$RUNNER_TEMP/neo-sasl-client.txt" 2>&1
+          grep -F 'DIGEST-MD5' "$RUNNER_TEMP/neo-sasl-client.txt"
+          docker run --rm --network none --entrypoint python "$image" -m pip check | tee -a "$RUNNER_TEMP/neo-sasl-control.txt"
+          echo 'Installed DIGEST-MD5 client plugin enumerated offline; no live authentication or exploit reproduction'
+      - name: Verify legitimate system libxslt and EXSLT transforms in combined candidate
+        run: |
+          set -euo pipefail
+          image='neo-airflow-security:${{ github.sha }}'
+          docker run --rm --network none --entrypoint python -i "$image" - <<'PY' | tee "$RUNNER_TEMP/neo-xslt-control.txt"
+          import ctypes as c
+          import os
+          from importlib.metadata import version
+          
+          import airflow
+          import dbt.cli.main
+          import pandas
+          import psycopg2
+          
+          assert os.getuid() != 0
+          assert version('apache-airflow') == '3.4.1'
+          
+          # Exercise the system libraries, not a bundled Python lxml wheel.
+          xml = c.CDLL('/usr/lib/x86_64-linux-gnu/libxml2.so.2')
+          xslt = c.CDLL('/usr/lib/x86_64-linux-gnu/libxslt.so.1')
+          exslt = c.CDLL('/usr/lib/x86_64-linux-gnu/libexslt.so.0')
+          P, B, I = c.c_void_p, c.c_char_p, c.c_int
+          def bind(lib, name, returns, *args):
+              f = getattr(lib, name)
+              f.restype = returns
+              f.argtypes = args
+              return f
+          read = bind(xml, 'xmlReadMemory', P, B, I, B, B, I)
+          root = bind(xml, 'xmlDocGetRootElement', P, P)
+          content = bind(xml, 'xmlNodeGetContent', P, P)
+          free_doc = bind(xml, 'xmlFreeDoc', None, P)
+          free_memory = c.CFUNCTYPE(None, P).in_dll(xml, 'xmlFree')
+          register = bind(exslt, 'exsltRegisterAll', None)
+          parse = bind(xslt, 'xsltParseStylesheetDoc', P, P)
+          apply = bind(xslt, 'xsltApplyStylesheet', P, P, P, c.POINTER(B))
+          free_style = bind(xslt, 'xsltFreeStylesheet', None, P)
+          register()
+          def read_xml(data):
+              doc = read(data, len(data), None, None, 2048)  # XML_PARSE_NONET
+              assert doc
+              return doc
+          stylesheet = b"""
+          <xsl:stylesheet version="1.0"
+           xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+           xmlns:func="http://exslt.org/functions"
+           xmlns:neo="urn:neo" extension-element-prefixes="func">
+            <func:function name="neo:total">
+              <xsl:param name="rows"/>
+              <func:result select="sum($rows)"/>
+            </func:function>
+            <xsl:template match="/">
+              <total><xsl:value-of select="neo:total(/orders/order)"/></total>
+            </xsl:template>
+          </xsl:stylesheet>
+          """
+          style = parse(read_xml(stylesheet))
+          assert style
+          try:
+              for data, expected in [
+                  (b'<orders><order>19</order><order>23</order></orders>', b'42'),
+                  (b'<orders/>', b'0'),
+              ]:
+                  doc = read_xml(data)
+                  result = None
+                  payload = None
+                  try:
+                      result = apply(style, doc, None)
+                      assert result
+                      element = root(result)
+                      assert element
+                      payload = content(element)
+                      assert payload and c.string_at(payload) == expected
+                      print('EXSLT synthetic total:', expected.decode())
+                  finally:
+                      if payload:
+                          free_memory(payload)
+                      if result:
+                          free_doc(result)
+                      free_doc(doc)
+          finally:
+              free_style(style)
+          print('Non-root system libxslt/EXSLT legitimate transform and application imports passed')
+          PY
+          docker run --rm --network none --entrypoint python "$image" -m pip check | tee -a "$RUNNER_TEMP/neo-xslt-control.txt"
+          echo 'Legitimate synthetic transformations only; no exploit reproduction or production data'
+      - name: Record patched runtime package inventory
+        run: |
+          docker run --rm --entrypoint bash neo-airflow-security:${{ github.sha }} -ec 'uv --version; uvx --version; dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Status}\n"' > "$RUNNER_TEMP/neo-os-inventory.txt"
+          docker run --rm --entrypoint python neo-airflow-security:${{ github.sha }} -m pip list --format=json > "$RUNNER_TEMP/neo-python-inventory.json"
+      - name: Record image size
+        run: docker image inspect neo-airflow-security:${{ github.sha }} --format '{{.Size}}' | tee "$RUNNER_TEMP/neo-image-size.txt"
+      - name: Install pinned Trivy scanner
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
+        with:
+          version: v0.70.0
+          cache: false
+      - name: Strict Trivy vulnerability scan and residual critical inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TRIVY_CACHE_DIR="$RUNNER_TEMP/p08-combined-trivy"
+          mkdir -p "$TRIVY_CACHE_DIR"
+          cd "$RUNNER_TEMP"
+          touch "$RUNNER_TEMP/p08-empty-ignore"
+          trivy image --download-db-only
+          trivy image --download-java-db-only
+          trivy --version > "$RUNNER_TEMP/neo-trivy-version.txt"
+          (cd "$TRIVY_CACHE_DIR"; find db java-db -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/neo-trivy-db.sha256"
+          test -s "$RUNNER_TEMP/neo-trivy-db.sha256"
+          rc=0
+          trivy image --skip-db-update --skip-java-db-update --offline-scan --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed=false --ignorefile "$RUNNER_TEMP/p08-empty-ignore" --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-report.json" --timeout 10m "neo-airflow-security:${{ github.sha }}" || rc=$?
+          printf '%s\n' "$rc" > "$RUNNER_TEMP/neo-trivy.exit"
+          test "$rc" -le 1
+          python - "$RUNNER_TEMP/trivy-report.json" "$rc" <<'PY' | tee "$RUNNER_TEMP/neo-trivy-summary.json"
+          import json
+          import sys
+          from collections import Counter
+          from pathlib import Path
+          obj = json.loads(Path(sys.argv[1]).read_text())
+          assert obj.get('Results'), 'No scanner results'
+          findings = [(r, v) for r in obj['Results'] for v in r.get('Vulnerabilities', [])]
+          counts = Counter(v['Severity'] for _, v in findings)
+          assert set(counts) <= {'HIGH', 'CRITICAL'}
+          assert int(sys.argv[2]) == int(bool(findings))
+          critical = [{ 'target': r.get('Target'), 'type': r.get('Type'), 'id': v.get('VulnerabilityID'),
+                        'package': v.get('PkgName'), 'installed': v.get('InstalledVersion'),
+                        'fixed': v.get('FixedVersion'), 'status': v.get('Status'),
+                        'primary_url': v.get('PrimaryURL')} for r, v in findings if v['Severity'] == 'CRITICAL']
+          print(json.dumps({'counts': dict(counts), 'total': len(findings),
+                            'critical_inventory': critical, 'scanner_exit': int(sys.argv[2])}, indent=2))
+          PY
+          test "$rc" -eq 0
+      - name: Upload scan report even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-security-report
+          path: |
+            ${{ runner.temp }}/trivy-report.json
+            ${{ runner.temp }}/neo-trivy-summary.json
+            ${{ runner.temp }}/neo-trivy-version.txt
+            ${{ runner.temp }}/neo-trivy-db.sha256
+            ${{ runner.temp }}/neo-trivy.exit
+            ${{ runner.temp }}/neo-attr-control.txt
+            ${{ runner.temp }}/neo-sasl-control.txt
+            ${{ runner.temp }}/neo-sasl-client.txt
+            ${{ runner.temp }}/neo-xslt-control.txt
+            ${{ runner.temp }}/neo-image-size.txt
+            ${{ runner.temp }}/neo-os-inventory.txt
+            ${{ runner.temp }}/neo-python-inventory.json
+            ${{ runner.temp }}/neo-nested-uv.txt
+            ${{ runner.temp }}/neo-docker-cli.txt
+            ${{ runner.temp }}/neo-base-os.txt
+            ${{ runner.temp }}/neo-ssh-client.txt
+            ${{ runner.temp }}/neo-linux-headers.txt
+            ${{ runner.temp }}/neo-sudo.txt
+            ${{ runner.temp }}/neo-curl.txt
+            ${{ runner.temp }}/neo-wget.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+  neo-qa:
+    needs: ["quality", "data-integration", "docker-deployment", "security-scan"]
+    if: always()
+    permissions:
+      contents: read
+    uses: bodinkc30-Pete/data-engineering-portfolio/.github/workflows/neo-qa-reusable.yml@b2e22066be52edfd3610a0cce9703a9dfca82e26
+    with:
+      gate_sha: b2e22066be52edfd3610a0cce9703a9dfca82e26
+      required_jobs: '["quality","data-integration","docker-deployment","security-scan"]'
+      observed_jobs: ${{ format('{{"quality":"{0}","data-integration":"{1}","docker-deployment":"{2}","security-scan":"{3}"}}', needs.quality.result, needs['data-integration'].result, needs['docker-deployment'].result, needs['security-scan'].result) }}
