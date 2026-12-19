@@ -30,3 +30,23 @@ Preflight confirms prior `2.1.28+dfsg1-9+deb13u0+dhi2`, candidate `2.1.28+dfsg1-
 Preflight [Run 50110021257](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/runs/50110021257) confirms exactly one installed `libxslt1.1` upgrade from `1.1.35-1.2+deb13u3+dhi2` to `1.1.35-1.2+deb13u3+dhi3`. [DHI-xlqx-kxcx-3k2t-eusx / CVE-2025-11731](https://osv.dev/vulnerability/DHI-xlqx-kxcx-3k2t-eusx) lists the fixed version. Separate [DHI-qx2x-6ftx-n2va-hi7x / CVE-2015-9019](https://osv.dev/vulnerability/DHI-qx2x-6ftx-n2va-hi7x) still lists the candidate among affected versions. Do not conflate the two records; preserve residual advisory evidence.
 - Same application baseline, independent single-package image derivative; exact dependency delta, system libxslt/EXSLT legitimate synthetic transformations, unchanged runtime configuration, frozen Trivy DB plus targeted OSV positive control and residual-ID check. Local system-library control produced 42 and 0; this is not hosted candidate evidence.
 - No Main, deployment, release workflow or security threshold changes. Full application integration regression remains pending.
+
+
+## libxslt isolated result (19 December 2026)
+
+- [Commit 27e113c](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/commit/27e113cb5e06f6c94c02435a0189163c652decc1); [Run 50496446128](https://github.com/bodinkc30-Pete/airflow-dbt-ecommerce-data-platform/actions/runs/50496446128), job 155810116811; completed with failure ONLY at the strict Trivy threshold.
+- Exact one-package upgrade to the audited version, unchanged other package inventory, held packages, Python inventory, original layer lineage and configuration hashes; all verification steps passed.
+- Non-root system EXSLT transforms for synthetic populated and empty orders returned 42 and 0 before and after; application imports and pip check both passed. No exploit or live production workload was tested.
+- Same frozen Trivy database: before and after HIGH 126 / CRITICAL 2 / total 128; exit 1 both scans. No added or removed normalized finding keys. The scan only covers HIGH and CRITICAL; it cannot establish clearance of the targeted LOW advisory.
+- Independent OSV exact source-version query: positive control true; DHI-xlqx-kxcx-3k2t-eusx absent after; DHI-qx2x-6ftx-n2va-hi7x remains present after. Live OSV queries are not a frozen scanner database.
+- Artifact ID 17312947455, SHA-256 c46359db11a27fe9885b14421a04b7c4663ebfa1a5d8d115bfc2172170943f60, expires 26 December 2026 UTC. Archive metadata and job log inspected, not independently downloaded or hash-verified.
+
+## Combined candidate — awaiting hosted regression
+
+Branch `upgrade/neo-p08-targeted-combined`; base `27e113cb5e06f6c94c02435a0189163c652decc1`. The three isolated experiments support attempting exactly six audited package upgrades together. They do not establish production acceptance.
+
+Dockerfile: appended one package update layer at the existing root phase; unchanged pinned base and original application code. The layer enforces installed/source status, exact prior/candidate source and binary versions, strictly bounded simulated Inst/Conf set, no removals, invariant normalized whole-system package inventory, unchanged held packages, and apt check. Version or dependency drift fails the build. No broad upgrades or repository modifications.
+
+Dedicated branch-only combined workflow reuses the existing CI quality, database/dbt, backup/restore, failure, hardened stack and Airflow smoke steps, plus prior security runtime checks and all three legitimate package controls. It uses pinned Trivy v0.70.0, strict HIGH/CRITICAL with unfixed findings included and no ignores, explicit nonzero gate, and captures residual critical IDs/versions. This is a new database snapshot, not a same-database comparison to the isolated scans. Central QA requires all four jobs; failure or skipped job will not be accepted. Original CI/security workflows and Main stay unchanged.
+
+Local validation: YAML job graph, Dockerfile shell syntax, 47 workflow shell blocks and 9 Python heredocs passed; no local Docker build or hosted combined result yet. The branch-only diagnostic workflow does not alter branch protection or authorize merge/deploy. Discard this branch to roll back; existing branch and production state remain untouched. If the strict gate fails, review residual critical findings before widening work.
