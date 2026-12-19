@@ -1,0 +1,188 @@
+name: NEO P08 pinned-base SBOM source audit
+
+on:
+  push:
+    branches: [upgrade/neo-p08-setuptools-sbom-source]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p08-pinned-sbom-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sbom-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE: apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
+      HISTORICAL_DIFFID: sha256:b1870b72795cbd84b96ad0318e729007d39bb60f62f0a99dbdad8d399d4892db
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Pull immutable upstream base only and check historical layer
+        shell: bash
+        run: |
+          set -euo pipefail
+          EVIDENCE="$RUNNER_TEMP/p08-sbom-source"
+          mkdir -p "$EVIDENCE"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          printf '%s\n' "$GITHUB_SHA" > "$EVIDENCE/commit.txt"
+          docker pull "$BASE"
+          docker image inspect "$BASE" | python -c 'import json,sys; i=json.load(sys.stdin)[0]; print(json.dumps({"id":i["Id"],"layers":i["RootFS"]["Layers"]},indent=2))' > "$EVIDENCE/base-layers.json"
+          python - "$EVIDENCE/base-layers.json" "$HISTORICAL_DIFFID" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          data=json.loads(p.read_text())
+          layers=data['layers']
+          result={'base_image_id':data['id'],'historical_diffid':sys.argv[2],'in_pinned_base':sys.argv[2] in layers,'layer_index':layers.index(sys.argv[2]) if sys.argv[2] in layers else None}
+          print(json.dumps(result,indent=2))
+          p.with_name('lineage.json').write_text(json.dumps(result,indent=2))
+          PY
+      - name: Read bounded SBOM metadata from pinned upstream image without modification
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --user 0 -i --entrypoint python "$BASE" -B -I - <<'PY' | tee "$EVIDENCE/base-sbom-source.json"
+          import csv
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          MAX_BYTES=25*1024*1024
+          skipped={'/proc','/sys','/dev','/run'}
+          suffixes=('.spdx','.spdx.json','.cdx','.cdx.json','.cdx.xml','.spdx.xml')
+          matches, inspected, errors = [], [], []
+          def selected(name):
+              s=name.lower()
+              return s.endswith(suffixes) or ('sbom' in s and s.endswith(('.json','.xml')))
+          def target(name,purl):
+              return str(name or '').lower().replace('_','-')=='setuptools' or bool(re.match(r'^pkg:pypi/setuptools(?:@|$)',str(purl or ''),re.I))
+          def component(name,version,purl,ref=None):
+              return {'name':name,'version':version,'purl':purl,'component_ref':ref}
+          def parse_json(raw):
+              obj=json.loads(raw)
+              if not isinstance(obj,dict): return 'other-json',[]
+              out=[]
+              def walk(components):
+                  for c in components or []:
+                      if not isinstance(c,dict): continue
+                      if target(c.get('name'),c.get('purl')):
+                          out.append(component(c.get('name'),c.get('version'),c.get('purl'),c.get('bom-ref')))
+                      walk(c.get('components'))
+              if obj.get('bomFormat')=='CycloneDX' or 'components' in obj:
+                  walk(obj.get('components'))
+                  md=obj.get('metadata',{}).get('component')
+                  if isinstance(md,dict): walk([md])
+                  return 'CycloneDX JSON',out
+              if 'spdxVersion' in obj or 'packages' in obj:
+                  for pkg in obj.get('packages',[]):
+                      urls=[e.get('referenceLocator') for e in pkg.get('externalRefs',[]) if str(e.get('referenceLocator','')).startswith('pkg:')]
+                      purl=next((x for x in urls if target(None,x)),urls[0] if urls else None)
+                      if target(pkg.get('name'),purl):
+                          out.append(component(pkg.get('name'),pkg.get('versionInfo'),purl,pkg.get('SPDXID')))
+                  return 'SPDX JSON',out
+              return 'other-json',[]
+          def parse_xml(raw):
+              # ElementTree does not fetch external resources; reject DTD/entity-bearing input.
+              if re.search(br'<!\s*(?:DOCTYPE|ENTITY)',raw,re.I): raise ValueError('DTD/entity declaration not accepted')
+              tree=ET.fromstring(raw)
+              out=[]
+              for el in tree.iter():
+                  tag=el.tag.rsplit('}',1)[-1]
+                  if tag not in ('component','package'): continue
+                  fields={c.tag.rsplit('}',1)[-1]:c.text for c in el}
+                  if target(fields.get('name'),fields.get('purl')):
+                      out.append(component(fields.get('name'),fields.get('version') or fields.get('versionInfo'),fields.get('purl'),el.get('bom-ref')))
+              return 'XML',out
+          def parse_tag_value(raw):
+              out=[]
+              current={}
+              def finish():
+                  if target(current.get('name'),current.get('purl')):
+                      out.append(component(current.get('name'),current.get('version'),current.get('purl'),current.get('ref')))
+              for line in raw.decode('utf-8',errors='replace').splitlines():
+                  key,sep,value=line.partition(':')
+                  if not sep: continue
+                  value=value.strip()
+                  if key=='PackageName':
+                      finish()
+                      current={'name':value}
+                  elif key=='PackageVersion': current['version']=value
+                  elif key=='SPDXID': current['ref']=value
+                  elif key=='ExternalRef':
+                      parts=value.split(maxsplit=2)
+                      if len(parts)==3 and parts[2].startswith('pkg:'): current['purl']=parts[2]
+              finish()
+              return 'SPDX tag-value',out
+          def owner(path):
+              owners=[]
+              for parent in path.parents:
+                  if parent.name not in ('site-packages','dist-packages'): continue
+                  for record in sorted(parent.glob('*.dist-info/RECORD')):
+                      try:
+                          with record.open(newline='',encoding='utf-8') as f:
+                              if any(row and os.path.normpath(str(parent/row[0]))==str(path) for row in csv.reader(f)):
+                                  owners.append(str(record.parent))
+                      except (OSError,UnicodeError,csv.Error) as exc:
+                          errors.append({'path':str(record),'error':type(exc).__name__})
+                  break
+              p=subprocess.run(['dpkg-query','-S',str(path)],capture_output=True,text=True,check=False)
+              return {'python_record_owners':owners,'dpkg_owner':p.stdout.strip() if p.returncode==0 else None}
+          def inspect(path):
+              if path.is_symlink():
+                  errors.append({'path':str(path),'error':'symlink not followed'})
+                  return
+              try:
+                  with path.open('rb') as f: raw=f.read(MAX_BYTES+1)
+                  if len(raw)>MAX_BYTES: raise ValueError('document exceeds inspection limit')
+                  start=raw.lstrip()
+                  if start.startswith(b'{'): fmt,found=parse_json(raw)
+                  elif start.startswith(b'<'): fmt,found=parse_xml(raw)
+                  elif path.name.lower().endswith('.spdx'): fmt,found=parse_tag_value(raw)
+                  else: fmt,found='unrecognized',[]
+                  file={'path':str(path),'format':fmt,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),'target_count':len(found),'inside_pep770_sboms':'.dist-info/sboms/' in str(path)}
+                  inspected.append(file)
+                  if found: matches.append({**file,'components':found,**owner(path)})
+              except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,ET.ParseError) as exc:
+                  errors.append({'path':str(path),'error':type(exc).__name__})
+          def onerror(exc):
+              errors.append({'path':str(exc.filename),'error':type(exc).__name__})
+          for root,dirs,files in os.walk('/',topdown=True,followlinks=False,onerror=onerror):
+              dirs[:]=sorted(d for d in dirs if os.path.join(root,d) not in skipped)
+              for name in sorted(files):
+                  if selected(name): inspect(Path(root)/name)
+          report={'scope':'pinned base only, no application build or package change','uid':os.getuid(),'excluded_virtual_paths':sorted(skipped),'symlink_dirs_followed':False,'max_document_bytes':MAX_BYTES,'inspected_count':len(inspected),'inspected_files':inspected,'setuptools_matches':matches,'errors':errors,'release_authorized':False}
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Explicitly distinguish source identification from security clearance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$EVIDENCE" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          r=json.loads((p/'base-sbom-source.json').read_text())
+          l=json.loads((p/'lineage.json').read_text())
+          matches=[{'path':m['path'],'sha256':m['sha256'],'python_record_owners':m['python_record_owners'],'dpkg_owner':m['dpkg_owner'],'components':[c for c in m['components'] if c.get('version')=='70.3.0']} for m in r['setuptools_matches'] if any(c.get('version')=='70.3.0' for c in m['components'])]
+          result={'lineage':l,'exact_version_sbom_matches':matches,'inspected_count':r['inspected_count'],'error_count':len(r['errors']),'interpretation':'Source document candidate located; reconcile with rebuilt candidate physical inventory before any correction' if matches else 'No matching source located by bounded search; no clearance conclusion','release_authorized':False}
+          print(json.dumps(result,indent=2))
+          (p/'summary.json').write_text(json.dumps(result,indent=2))
+          PY
+      - name: Upload focused read-only audit evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-p08-pinned-base-sbom-source
+          path: ${{ runner.temp }}/p08-sbom-source
+          retention-days: 7
+          if-no-files-found: warn
