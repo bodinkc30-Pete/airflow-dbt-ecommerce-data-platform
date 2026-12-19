@@ -1,0 +1,223 @@
+name: NEO P08 setuptools provenance audit (read-only)
+
+on:
+  push:
+    branches: [upgrade/neo-p08-setuptools-provenance]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p08-setuptools-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE: apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
+      CANDIDATE: neo-p08-setuptools-provenance:local
+      EXPECTED_DOCKERFILE_SHA: f358f69149a9618404d84548fde20db5342bee50a9e9bd4e5311fd673c46edde
+      HISTORICAL_DIFFID: sha256:b1870b72795cbd84b96ad0318e729007d39bb60f62f0a99dbdad8d399d4892db
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build unchanged pinned candidate and record lineage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/p08-setuptools-evidence"
+          EVIDENCE="$RUNNER_TEMP/p08-setuptools-evidence"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          printf '%s\n' "$GITHUB_SHA" > "$EVIDENCE/commit.txt"
+          sha256sum Dockerfile > "$EVIDENCE/dockerfile.sha256"
+          test "$(sha256sum Dockerfile | cut -d ' ' -f 1)" = "$EXPECTED_DOCKERFILE_SHA"
+          docker pull "$BASE"
+          docker build --pull -t "$CANDIDATE" . 2>&1 | tee "$EVIDENCE/build.log"
+          docker image inspect "$BASE" "$CANDIDATE" | python -c 'import json,sys; data=json.load(sys.stdin); print(json.dumps([{"id":i["Id"],"user":i["Config"]["User"],"layers":i["RootFS"]["Layers"]} for i in data],indent=2))' > "$EVIDENCE/layers.json"
+          python - "$EVIDENCE/layers.json" "$HISTORICAL_DIFFID" <<'PY'
+          import json, sys
+          from pathlib import Path
+          base, candidate = json.loads(Path(sys.argv[1]).read_text())
+          diffid = sys.argv[2]
+          result = {
+              'base_is_layer_prefix': candidate['layers'][:len(base['layers'])] == base['layers'],
+              'historical_scanner_diffid': diffid,
+              'in_pinned_base': diffid in base['layers'],
+              'in_rebuilt_candidate': diffid in candidate['layers'],
+              'base_layer_count': len(base['layers']),
+              'candidate_layer_count': len(candidate['layers']),
+              'base_image_id': base['id'],
+              'candidate_image_id': candidate['id'],
+          }
+          print(json.dumps(result, indent=2))
+          Path(sys.argv[1]).with_name('lineage.json').write_text(json.dumps(result, indent=2))
+          PY
+      - name: Inspect primary Python and all setuptools metadata and archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$EVIDENCE/inspect_setuptools.py" <<'PY'
+          import csv
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import zipfile
+          from email.parser import BytesParser
+          from pathlib import Path
+          
+          target = 'setuptools'
+          meta_name = re.compile(r'^setuptools(?:[-_].+)?\.(?:dist-info|egg-info)$', re.I)
+          # Virtual kernel surfaces are not image package content. Do not follow symlink directories.
+          skipped = {'/proc', '/sys', '/dev', '/run'}
+          errors, records, package_dirs, unparsed = [], [], [], []
+          MAX_METADATA = 1024 * 1024
+          
+          def read_header(raw):
+              if len(raw) > MAX_METADATA:
+                  raise ValueError('oversize metadata')
+              msg = BytesParser().parsebytes(raw, headersonly=True)
+              name, ver = msg.get('Name'), msg.get('Version')
+              if name and name.lower().replace('_', '-') == target:
+                  return name, ver
+              return None
+          
+          def hash_path(path):
+              with path.open('rb') as f:
+                  return hashlib.file_digest(f, 'sha256').hexdigest()
+          
+          def owners(path):
+              result = []
+              # Pip RECORD attribution for embedded wheels/metadata; do not import candidate packages.
+              for parent in path.parents:
+                  if parent.name not in ('site-packages', 'dist-packages'):
+                      continue
+                  for record in sorted(parent.glob('*.dist-info/RECORD')):
+                      try:
+                          with record.open(newline='', encoding='utf-8') as f:
+                              for row in csv.reader(f):
+                                  if row and os.path.normpath(str(parent / row[0])) == str(path):
+                                      result.append(str(record.parent))
+                                      break
+                      except (OSError, UnicodeError, csv.Error) as exc:
+                          errors.append({'path': str(record), 'error': type(exc).__name__})
+                  break
+              # OS package ownership lookup is a read-only command and may return no match.
+              p = subprocess.run(['dpkg-query', '-S', str(path)], capture_output=True, text=True, check=False)
+              return {'python_record_owners': result, 'dpkg_owner': p.stdout.strip() if p.returncode == 0 else None}
+          
+          def capture_meta(path):
+              try:
+                  if path.is_symlink():
+                      unparsed.append({'path': str(path), 'reason': 'symlink metadata not followed'})
+                      return
+                  if path.is_file():
+                      chosen = path
+                  else:
+                      chosen = next((path / x for x in ('METADATA', 'PKG-INFO') if (path / x).is_file()), None)
+                  if chosen is None:
+                      unparsed.append({'path': str(path), 'reason': 'metadata header missing'})
+                      return
+                  if chosen.is_symlink():
+                      unparsed.append({'path': str(chosen), 'reason': 'symlink metadata file not followed'})
+                      return
+                  with chosen.open('rb') as f:
+                      raw = f.read(MAX_METADATA + 1)
+                  info = read_header(raw)
+                  if info:
+                      records.append({'kind': 'installed_metadata', 'path': str(chosen), 'name': info[0], 'version': info[1], 'metadata_sha256': hashlib.sha256(raw).hexdigest(), **owners(chosen)})
+                  else:
+                      unparsed.append({'path': str(chosen), 'reason': 'not canonical setuptools metadata'})
+              except (OSError, ValueError) as exc:
+                  errors.append({'path': str(path), 'error': type(exc).__name__})
+          
+          def capture_archive(path):
+              if path.is_symlink():
+                  if 'setuptools' in path.name.lower():
+                      unparsed.append({'path': str(path), 'reason': 'symlink archive not followed'})
+                  return
+              # Inspect only archive directory listings and candidate distribution headers.
+              try:
+                  with zipfile.ZipFile(path) as archive:
+                      for entry in archive.infolist():
+                          parts = entry.filename.rstrip('/').split('/')
+                          if len(parts) < 2 or parts[-1] not in ('METADATA','PKG-INFO') or not meta_name.fullmatch(parts[-2]):
+                              continue
+                          if entry.file_size > MAX_METADATA:
+                              raise ValueError('oversize archived metadata')
+                          raw = archive.read(entry)
+                          info = read_header(raw)
+                          if info:
+                              records.append({'kind': 'archive_metadata', 'path': str(path), 'member': entry.filename, 'name': info[0], 'version': info[1], 'metadata_sha256': hashlib.sha256(raw).hexdigest(), 'archive_sha256': hash_path(path), **owners(path)})
+              except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
+                  if 'setuptools' in path.name.lower() or path.suffix.lower() == '.whl':
+                      errors.append({'path': str(path), 'error': type(exc).__name__})
+                  else:
+                      unparsed.append({'path': str(path), 'reason': 'non-wheel archive not readable'})
+          
+          def onerror(exc):
+              errors.append({'path': str(exc.filename), 'error': type(exc).__name__})
+          
+          for root, dirs, files in os.walk('/', topdown=True, followlinks=False, onerror=onerror):
+              dirs[:] = sorted(d for d in dirs if os.path.join(root,d) not in skipped)
+              for name in dirs:
+                  path = Path(root) / name
+                  if meta_name.fullmatch(name):
+                      capture_meta(path)
+                  elif name == target:
+                      package_dirs.append({'path': str(path), 'symlink': path.is_symlink()})
+              for name in sorted(files):
+                  path = Path(root) / name
+                  if meta_name.fullmatch(name):
+                      capture_meta(path)
+                  elif path.suffix.lower() in ('.whl', '.egg', '.zip', '.pyz'):
+                      capture_archive(path)
+                  elif 'setuptools' in name.lower() and name.lower().endswith(('.tar.gz','.tgz','.tar.bz2','.tar.xz')):
+                      unparsed.append({'path': str(path), 'reason': 'source archive not inspected'})
+          
+          report = {'python_executable': sys.executable, 'uid': os.getuid(), 'excluded_virtual_paths': sorted(skipped), 'symlink_directories_followed': False, 'records': records, 'setuptools_package_directories': package_dirs, 'unparsed_paths': unparsed, 'errors': errors, 'release_authorized': False}
+          print(json.dumps(report, indent=2))
+          PY
+          for label in base candidate; do
+            if [ "$label" = base ]; then image="$BASE"; else image="$CANDIDATE"; fi
+            docker run --rm --network none --read-only --entrypoint python "$image" -B -c 'from importlib.metadata import version, PackageNotFoundError; import sys,json; result={"python":sys.executable}; exec("try:\n result[\"setuptools\"]=version(\"setuptools\")\nexcept PackageNotFoundError:\n result[\"setuptools\"]=None"); print(json.dumps(result))' | tee "$EVIDENCE/$label-primary.json"
+            docker run --rm --network none --read-only --user 0 -i --entrypoint python "$image" -B -I - < "$EVIDENCE/inspect_setuptools.py" > "$EVIDENCE/$label-filesystem.json"
+          done
+      - name: Summarize real source locations without changing packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$EVIDENCE" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          summary = {'target_version': '70.3.0', 'release_authorized': False, 'scope': 'read-only provenance; not a remediation or re-scan'}
+          for label in ('base', 'candidate'):
+              report = json.loads((p/f'{label}-filesystem.json').read_text())
+              primary = json.loads((p/f'{label}-primary.json').read_text())
+              assert report['uid'] == 0
+              records = report['records']
+              matches = [x for x in records if x.get('version') == '70.3.0']
+              summary[label] = {'primary': primary, 'versions': sorted({x['version'] for x in records if x.get('version')}), 'target_matches': matches, 'all_metadata_records': len(records), 'unparsed_count': len(report['unparsed_paths']), 'error_count': len(report['errors'])}
+          summary['lineage'] = json.loads((p/'lineage.json').read_text())
+          summary['interpretation'] = 'target metadata located in rebuilt candidate' if summary['candidate']['target_matches'] else 'target not located by this bounded walk; investigate scanner/layer metadata; absence does not establish remediation'
+          print(json.dumps(summary, indent=2))
+          (p/'provenance-summary.json').write_text(json.dumps(summary, indent=2))
+          PY
+      - name: Upload provenance diagnostic report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-p08-setuptools-provenance
+          path: ${{ runner.temp }}/p08-setuptools-evidence
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Remove disposable candidate image
+        if: always()
+        run: docker image rm "$CANDIDATE" || true
