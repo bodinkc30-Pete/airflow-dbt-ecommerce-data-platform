@@ -1,0 +1,169 @@
+name: NEO P08 residual critical package audit (read-only diagnostic)
+
+on:
+  push:
+    branches: [upgrade/neo-p08-residual-critical-audit]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p08-residual-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: neo-p08-residual-audit:local
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build same combined candidate Dockerfile without push
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/p08-residual-audit"
+          echo "EVIDENCE=$RUNNER_TEMP/p08-residual-audit" >> "$GITHUB_ENV"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/p08-residual-audit/commit.txt"
+          sha256sum Dockerfile > "$RUNNER_TEMP/p08-residual-audit/dockerfile.sha256"
+          docker build --pull -t "$IMAGE" . 2>&1 | tee "$RUNNER_TEMP/p08-residual-audit/build.log"
+          docker image inspect "$IMAGE" --format '{{.Id}} {{.Config.User}}' | tee "$RUNNER_TEMP/p08-residual-audit/image.txt"
+      - name: Verify installed package provenance and owned file scope offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint bash -i "$IMAGE" -se <<'SH' | tee "$EVIDENCE/offline-package-scope.txt"
+          set -euo pipefail
+          test "$(id -u)" != 0
+          for p in libxml2 linux-libc-dev; do
+            case "$p" in
+              libxml2) expected='2.12.7+dfsg+really2.9.14-2.1+deb13u3+dhi3' ;;
+              linux-libc-dev) expected='6.12.122-1+deb13u0+dhi0' ;;
+            esac
+            test "$(dpkg-query -W -f='${Status}' "$p")" = 'install ok installed'
+            test "$(dpkg-query -W -f='${Version}' "$p")" = "$expected"
+            printf 'INSTALLED\t'
+            dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\t${Architecture}\n' "$p"
+            files="$(dpkg-query -L "$p")"
+            printf 'Package-owned /usr/include header paths for %s: ' "$p"
+            printf '%s\n' "$files" | awk '/^\/usr\/include\/.*\.h$/ {n++} END {print n+0}'
+            printf 'Package-owned kernel module paths for %s: ' "$p"
+            printf '%s\n' "$files" | awk '/^\/(usr\/)?lib\/modules\// {n++} END {print n+0}'
+            printf 'Package-owned boot paths for %s: ' "$p"
+            printf '%s\n' "$files" | awk '/^\/boot\// {n++} END {print n+0}'
+          done
+          dpkg-query -S /usr/include/linux/version.h /usr/include/linux/types.h
+          python -c "import ctypes; ctypes.CDLL('libxml2.so.2'); print('System libxml2 shared-library load passed')"
+          echo "Package file scope is not proof of host-kernel or application exploitability."
+          SH
+      - name: Inspect signed APT candidate and simulated dependency impact only
+        shell: bash
+        run: |
+          set -euo pipefail
+          # apt-get update changes only metadata inside this newly disposable container.
+          # No actual install/remove, no external package sources, no container commit.
+          docker run --rm --user 0 --entrypoint bash -i "$IMAGE" -se <<'SH' | tee "$EVIDENCE/apt-preflight.txt"
+          set -euo pipefail
+          export LC_ALL=C
+          apt-get update -o APT::Update::Error-Mode=any
+          apt-get check
+          for p in libxml2 linux-libc-dev; do
+            installed="$(dpkg-query -W -f='${Version}' "$p")"
+            policy="$(apt-cache policy "$p")"
+            printf '%s\n' "$policy"
+            candidate="$(printf '%s\n' "$policy" | awk '$1 == "Candidate:" {print $2}')"
+            test -n "$candidate" && test "$candidate" != '(none)'
+            printf 'CANDIDATE\t%s\t%s\t%s\n' "$p" "$installed" "$candidate"
+            apt-cache show "$p=$candidate" | grep -E '^(Package|Version|Source|Architecture|Depends|SHA256):'
+            echo "Installed reverse dependencies for $p:"
+            apt-cache rdepends --installed "$p"
+            echo "Upgrade simulation only for $p:"
+            code=0
+            apt-get -s install --no-install-recommends --only-upgrade "$p=$candidate" || code=$?
+            printf 'SIMULATED_UPGRADE_EXIT\t%s\t%s\n' "$p" "$code"
+            echo "Removal simulation only for $p:"
+            code=0
+            apt-get -s remove "$p" || code=$?
+            printf 'SIMULATED_REMOVE_EXIT\t%s\t%s\n' "$p" "$code"
+            test "$(dpkg-query -W -f='${Version}' "$p")" = "$installed"
+            test "$(dpkg-query -W -f='${Status}' "$p")" = 'install ok installed'
+          done
+          echo 'APT metadata and simulated plans only; no package installed or removed.'
+          SH
+      - name: Check live OSV exact DHI source versions and retain advisory evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$EVIDENCE" <<'PY'
+          import json
+          import sys
+          import urllib.request
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          d = Path(sys.argv[1])
+          scope = (d / 'offline-package-scope.txt').read_text().splitlines()
+          apt = (d / 'apt-preflight.txt').read_text().splitlines()
+          installed = [row.split('\t')[1:] for row in scope if row.startswith('INSTALLED\t')]
+          candidates = {row.split('\t')[1]: row.split('\t')[2:] for row in apt if row.startswith('CANDIDATE\t')}
+          assert len(installed) == 2 and len(candidates) == 2
+          target = {'libxml2': 'CVE-2026-6653', 'linux-libc-dev': 'CVE-2026-143060'}
+          rows, pages = [], []
+          query_url = 'https://api.osv.dev/v1/query'
+          for binary, ver, source, source_ver, arch in installed:
+              binary = binary.split(':', 1)[0]
+              assert binary in target and candidates[binary][0] == ver
+              q = {'package': {'ecosystem': 'Docker Hardened Images:Debian:13', 'name': source}, 'version': source_ver}
+              seen, ids, matches = set(), set(), set()
+              while True:
+                  req = urllib.request.Request(query_url, data=json.dumps(q).encode(), headers={'Content-Type': 'application/json'}, method='POST')
+                  with urllib.request.urlopen(req, timeout=45) as response:
+                      payload = json.load(response)
+                  assert isinstance(payload, dict) and 'error' not in payload
+                  pages.append({'binary': binary, 'query': dict(q), 'response': payload})
+                  (d / 'osv-query-pages.json').write_text(json.dumps(pages, indent=2))
+                  for v in payload.get('vulns', []):
+                      ids.add(v['id'])
+                      if target[binary] in [v['id'], *v.get('aliases', []), *v.get('upstream', [])]:
+                          matches.add(v['id'])
+                  token = payload.get('next_page_token')
+                  if not token:
+                      break
+                  assert token not in seen and len(seen) < 20
+                  seen.add(token)
+                  q['page_token'] = token
+              rows.append({
+                  'binary': binary, 'installed_version': ver, 'architecture': arch,
+                  'source_package': source, 'source_version': source_ver,
+                  'apt_candidate_binary_version': candidates[binary][1],
+                  'apt_candidate_unchanged': candidates[binary][1] == ver,
+                  'target_cve': target[binary], 'matching_osv_ids': sorted(matches),
+                  'all_osv_ids': sorted(ids),
+                  'interpretation': 'matched advisory' if matches else 'not returned; coverage or applicability not established',
+                  'candidate_security_clearance': False,
+              })
+          report = {
+              'utc': datetime.now(timezone.utc).isoformat(),
+              'mode': 'live OSV queries; not the frozen Trivy database',
+              'release_authorized': False,
+              'installed_version_assessment': rows,
+              'note': 'A different APT binary candidate requires independent source-version and advisory validation before any change. No actual upgrade or removal performed.'
+          }
+          (d / 'residual-audit.json').write_text(json.dumps(report, indent=2))
+          print(json.dumps(report, indent=2))
+          PY
+      - name: Upload diagnostic evidence even if audit interrupted
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: neo-p08-residual-critical-audit
+          path: ${{ runner.temp }}/p08-residual-audit
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Remove local disposable image
+        if: always()
+        run: docker image rm "$IMAGE" || true
