@@ -1,0 +1,163 @@
+name: NEO P08 pip vendor source scope audit
+on:
+  push:
+    branches: [upgrade/neo-p08-pip-vendor-scope]
+permissions:
+  contents: read
+concurrency:
+  group: p08-pip-vendor-scope-${ github.ref }
+  cancel-in-progress: false
+jobs:
+  vendor-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      BASE: apache/airflow:slim-3.4.1-python3.12@sha256:905da62be50f8121ff4ee61efd567bf196ac575dd86f5fce487fdb53ef06f4f8
+    steps:
+      - name: Pull pinned base and record immutable image identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          EVIDENCE="$RUNNER_TEMP/p08-pip-vendor"
+          mkdir -p "$EVIDENCE"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          printf '%s\n' "$GITHUB_SHA" > "$EVIDENCE/commit.txt"
+          docker pull "$BASE"
+          docker image inspect "$BASE" | python -c 'import json,sys; i=json.load(sys.stdin)[0]; print(json.dumps({"id":i["Id"],"layers":i["RootFS"]["Layers"]},indent=2))' > "$EVIDENCE/base-layers.json"
+      - name: Inspect vendored source without modifying or importing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --user 0 -i --entrypoint python "$BASE" -B -I - <<'PY' | tee "$EVIDENCE/vendor-scope.json"
+          import ast, base64, csv, hashlib, json, os, subprocess
+          from pathlib import Path
+          
+          ROOTS = [
+              Path('/home/airflow/.local/lib/python3.12/site-packages/pip/_vendor'),
+              Path('/usr/lib/python3/dist-packages/pip/_vendor'),
+          ]
+          MAX_BYTES=2*1024*1024
+          MAX_FILES=5000
+          
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          
+          def inspect_vendor(root):
+              out={'root':str(root),'exists':root.is_dir() and not root.is_symlink(),'python_files':0,'package_index_filenames':[],'package_index_symbols':[],'package_index_text_paths':[],'setuptools_dirs':[],'pkg_resources_files':[],'errors':[],'targeted_integrity':[]}
+              if not out['exists']:
+                  out['errors'].append('root missing or symlink')
+                  return out
+              parent=root.parent.parent
+              vendor_relative=root.relative_to(parent)
+              records=sorted(parent.glob('pip-*.dist-info/RECORD'))
+              out['record_files']=[str(x) for x in records]
+              record_rows={}
+              for record in records:
+                  if record.is_symlink():
+                      out['errors'].append(f'RECORD symlink: {record}')
+                      continue
+                  try:
+                      with record.open(newline='',encoding='utf-8') as fh:
+                          for row in csv.reader(fh):
+                              if len(row)==3:
+                                  record_rows.setdefault(row[0],[]).append((str(record),row[1],row[2]))
+                  except Exception as e:
+                      out['errors'].append(f'{record}: {type(e).__name__}')
+              targets=['vendor.txt','bom.cdx.json','pkg_resources/__init__.py','pkg_resources.py']
+              for name in targets:
+                  p=root/name
+                  if not p.exists() and not p.is_symlink(): continue
+                  if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root.resolve()):
+                      out['errors'].append(f'unsafe target: {name}')
+                      continue
+                  if p.stat().st_size>MAX_BYTES:
+                      out['errors'].append(f'oversize target: {name}')
+                      continue
+                  b=p.read_bytes()
+                  target={'file':str(p),'sha256':sha(b),'size':len(b),'record_checks':[]}
+                  for record,digest,size in record_rows.get(str(vendor_relative/name),[]):
+                      expected='sha256='+base64.urlsafe_b64encode(hashlib.sha256(b).digest()).rstrip(b'=').decode()
+                      target['record_checks'].append({'record':record,'hash':('match' if digest==expected else 'missing' if not digest else 'mismatch_or_unsupported'),'size':('match' if size==str(len(b)) else 'missing' if not size else 'mismatch')})
+                  proc=subprocess.run(['dpkg-query','-S',str(p)],capture_output=True,text=True,timeout=15)
+                  target['dpkg_owner']=proc.stdout.strip() if proc.returncode==0 else None
+                  if name=='vendor.txt':
+                      target['setuptools_declarations']=[x.strip() for x in b.decode('utf-8').splitlines() if x.strip().lower().startswith('setuptools')]
+                  if name=='bom.cdx.json':
+                      target['setuptools_components']=[{k:c.get(k) for k in ('name','version','purl')} for c in json.loads(b).get('components',[]) if c.get('name','').lower()=='setuptools']
+                  out['targeted_integrity'].append(target)
+              def onerror(e):
+                  out['errors'].append(f'walk: {e.filename}: {type(e).__name__}')
+              for directory,dirs,files in os.walk(root,followlinks=False,onerror=onerror):
+                  d=Path(directory)
+                  for n in sorted(dirs):
+                      if (d/n).is_symlink():
+                          out['errors'].append(f'symlink directory not followed: {d/n}')
+                          dirs.remove(n)
+                      elif n=='setuptools':
+                          out['setuptools_dirs'].append(str(d/n))
+                  for n in sorted(files):
+                      p=d/n
+                      if n in ('package_index.py','package_index.pyc') or n.startswith('package_index.'):
+                          out['package_index_filenames'].append(str(p))
+                      if 'pkg_resources' in p.relative_to(root).parts or n=='pkg_resources.py':
+                          if n.endswith('.py'): out['pkg_resources_files'].append(str(p))
+                      if not n.endswith('.py'): continue
+                      if out['python_files']>=MAX_FILES:
+                          out['errors'].append('file count limit reached')
+                          return out
+                      if p.is_symlink() or not p.is_file() or p.stat().st_size>MAX_BYTES:
+                          out['errors'].append(f'skipped Python source: {p}')
+                          continue
+                      try:
+                          raw=p.read_bytes()
+                          tree=ast.parse(raw,filename=str(p))
+                          out['python_files']+=1
+                          if b'PackageIndex' in raw or b'package_index' in raw:
+                              out['package_index_text_paths'].append(str(p))
+                          for node in ast.walk(tree):
+                              if isinstance(node,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef)) and node.name=='PackageIndex':
+                                  out['package_index_symbols'].append({'file':str(p),'line':node.lineno})
+                              elif isinstance(node,ast.ImportFrom) and node.module and 'package_index' in node.module:
+                                  out['package_index_symbols'].append({'file':str(p),'line':node.lineno,'import':node.module})
+                              elif isinstance(node,ast.Import) and any('package_index' in alias.name for alias in node.names):
+                                  out['package_index_symbols'].append({'file':str(p),'line':node.lineno,'import':[a.name for a in node.names if 'package_index' in a.name]})
+                      except Exception as e:
+                          out['errors'].append(f'{p}: {type(e).__name__}')
+              return out
+          
+          def inspect_sbom_link():
+              p=Path('/opt/docker/sbom/.spdx.json')
+              out={'path':str(p),'is_symlink':p.is_symlink()}
+              try:
+                  if p.is_symlink():
+                      out['link_target']=os.readlink(p)
+                  resolved=p.resolve(strict=True)
+                  out['resolved']=str(resolved)
+                  if not resolved.is_relative_to('/opt/docker/sbom') or not resolved.is_file():
+                      out['status']='not_read_outside_allowlist_or_nonfile'
+                  elif resolved.stat().st_size>25*1024*1024:
+                      out['status']='not_read_size_limit'
+                  else:
+                      raw=resolved.read_bytes()
+                      obj=json.loads(raw)
+                      out['sha256']=sha(raw)
+                      out['status']='read'
+                      out['format']=obj.get('spdxVersion') or obj.get('bomFormat') or 'unknown'
+                      out['setuptools_matches']=[{'name':c.get('name'),'version':c.get('versionInfo',c.get('version')),'id':c.get('SPDXID',c.get('bom-ref'))} for c in obj.get('packages',obj.get('components',[])) if str(c.get('name','')).lower()=='setuptools']
+              except Exception as e:
+                  out['status']='not_read_or_parsed'
+                  out['error']=type(e).__name__
+              return out
+          
+          if __name__=='__main__':
+              report={'scope':'pinned upstream base only; bounded source AST; no vendor imports, exploit execution, package or SBOM mutation','vendors':[inspect_vendor(root) for root in ROOTS],'sbom_link':inspect_sbom_link()}
+              print(json.dumps(report,indent=2))
+          PY
+      - name: Upload scoped diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: p08-pip-vendor-scope
+          path: ${ env.EVIDENCE }
+          retention-days: 7
+          if-no-files-found: error
