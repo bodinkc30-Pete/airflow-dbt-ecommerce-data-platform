@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: p08-pip-vendor-scope-${ github.ref }
+  group: p08-pip-vendor-scope-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   vendor-scope:
@@ -43,7 +43,7 @@ jobs:
               return hashlib.sha256(b).hexdigest()
           
           def inspect_vendor(root):
-              out={'root':str(root),'exists':root.is_dir() and not root.is_symlink(),'python_files':0,'package_index_filenames':[],'package_index_symbols':[],'package_index_text_paths':[],'setuptools_dirs':[],'pkg_resources_files':[],'errors':[],'targeted_integrity':[]}
+              out={'root':str(root),'exists':root.is_dir() and not root.is_symlink(),'python_files':0,'package_index_filenames':[],'package_index_symbols':[],'package_index_text_paths':[],'package_index_text_matches':[],'setuptools_dirs':[],'pkg_resources_files':[],'errors':[],'targeted_integrity':[]}
               if not out['exists']:
                   out['errors'].append('root missing or symlink')
                   return out
@@ -114,6 +114,7 @@ jobs:
                           out['python_files']+=1
                           if b'PackageIndex' in raw or b'package_index' in raw:
                               out['package_index_text_paths'].append(str(p))
+                              out['package_index_text_matches'].extend({'file':str(p),'line':i,'text':line.strip()[:240]} for i,line in enumerate(raw.decode('utf-8',errors='replace').splitlines(),1) if 'PackageIndex' in line or 'package_index' in line)
                           for node in ast.walk(tree):
                               if isinstance(node,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef)) and node.name=='PackageIndex':
                                   out['package_index_symbols'].append({'file':str(p),'line':node.lineno})
@@ -158,6 +159,6 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: p08-pip-vendor-scope
-          path: ${ env.EVIDENCE }
+          path: ${{ env.EVIDENCE }}
           retention-days: 7
           if-no-files-found: error
