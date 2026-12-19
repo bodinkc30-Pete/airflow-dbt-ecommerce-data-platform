@@ -179,6 +179,68 @@ RUN set -eu; \
     wget --version; \
     rm -rf /var/lib/apt/lists/*
 
+# NEO P08 targeted DHI update: six preflight-audited installed packages.
+# Fail closed on repository/version/plan drift and any unapproved inventory change.
+RUN set -eu; \
+    export LC_ALL=C; \
+    packages='libattr1 libsasl2-2 libsasl2-modules libsasl2-modules-db sasl2-bin libxslt1.1'; \
+    case_versions() { \
+        case "$1" in \
+            libattr1) source=attr; old='1:2.5.2-3+deb13u0+dhi1'; new='1:2.5.2-3+deb13u0+dhi2' ;; \
+            libsasl2-2|libsasl2-modules|libsasl2-modules-db|sasl2-bin) source=cyrus-sasl2; old='2.1.28+dfsg1-9+deb13u0+dhi2'; new='2.1.28+dfsg1-9+deb13u0+dhi3' ;; \
+            libxslt1.1) source=libxslt; old='1.1.35-1.2+deb13u3+dhi2'; new='1.1.35-1.2+deb13u3+dhi3' ;; \
+            *) return 1 ;; \
+        esac; \
+    }; \
+    audit="$(mktemp -d)"; \
+    trap 'rm -rf "$audit"' EXIT; \
+    inventory() { \
+        dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\t${Status}\t${source:Package}\t${source:Version}\n' > "$audit/raw"; \
+        awk -F '\t' -v OFS='\t' -v targets="$packages" 'BEGIN {n=split(targets, a, " "); for(i=1;i<=n;i++) allow[a[i]]=1} {split($1,p,":"); if(p[1] in allow) {$2="<audited-version>"; $6="<audited-source-version>"}; print}' "$audit/raw" > "$audit/normal"; \
+        sort "$audit/normal"; \
+    }; \
+    inventory > "$audit/before"; \
+    apt-mark showhold > "$audit/held-raw"; \
+    sort "$audit/held-raw" > "$audit/held-before"; \
+    apt-get update; \
+    set --; \
+    for pkg in $packages; do \
+        case_versions "$pkg"; \
+        test "$(dpkg-query -W -f='${Status}' "$pkg")" = 'install ok installed'; \
+        test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$old"; \
+        test "$(dpkg-query -W -f='${source:Package}' "$pkg")" = "$source"; \
+        test "$(dpkg-query -W -f='${source:Version}' "$pkg")" = "$old"; \
+        dpkg --compare-versions "$new" gt "$old"; \
+        apt-cache policy "$pkg"; \
+        policy="$(apt-cache policy "$pkg")"; \
+        target="$(printf '%s\n' "$policy" | awk '$1 == "Candidate:" {print $2}')"; \
+        test "$target" = "$new"; \
+        apt-cache show "$pkg=$target" | grep -E '^(Package|Version|Source|Architecture|SHA256):'; \
+        set -- "$@" "$pkg=$target"; \
+    done; \
+    allowed="$(printf '%s\n' $packages | sort)"; \
+    plan="$(apt-get -s install --no-install-recommends --only-upgrade "$@")"; \
+    printf '%s\n' "$plan"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Inst" {print $2}' | sort)" = "$allowed"; \
+    test "$(printf '%s\n' "$plan" | awk '$1 == "Conf" {print $2}' | sort)" = "$allowed"; \
+    test -z "$(printf '%s\n' "$plan" | awk '$1 == "Remv" || $1 == "Purg" {print $2}')"; \
+    apt-get install -y --no-install-recommends --only-upgrade "$@"; \
+    for pkg in $packages; do \
+        case_versions "$pkg"; \
+        test "$(dpkg-query -W -f='${Version}' "$pkg")" = "$new"; \
+        test "$(dpkg-query -W -f='${source:Version}' "$pkg")" = "$new"; \
+        test "$(dpkg-query -W -f='${source:Package}' "$pkg")" = "$source"; \
+        test "$(dpkg-query -W -f='${Status}' "$pkg")" = 'install ok installed'; \
+        printf 'Audited package %s: %s -> %s\n' "$pkg" "$old" "$new"; \
+    done; \
+    inventory > "$audit/after"; \
+    cmp "$audit/before" "$audit/after"; \
+    apt-mark showhold > "$audit/held-raw"; \
+    sort "$audit/held-raw" > "$audit/held-after"; \
+    cmp "$audit/held-before" "$audit/held-after"; \
+    apt-get check; \
+    rm -rf /var/lib/apt/lists/*
+
 RUN mkdir -p /opt/airflow/auth \
     && chown airflow:root /opt/airflow/auth \
     && chmod 0775 /opt/airflow/auth
